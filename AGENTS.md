@@ -17,6 +17,23 @@
 ./agent-go-proxy
 ```
 
+### libcodex_bridge.dylib 的加载路径（优先本地副本，抗误删）
+
+GPT 账号登录/额度/模型都靠 `libcodex_bridge` 动态库（cgo dlopen）。`openai_login.go` `defaultBridgeLoginBin()` 的查找顺序：
+
+1. 环境变量 `CODEX_BRIDGE_LIB`（显式指定，最高优先）；
+2. **二进制同目录的本地副本** `libcodex_bridge.dylib`（`filepath.Dir(os.Args[0])`）——现为首选；
+3. `../codex-bridge/target/release/libcodex_bridge.dylib`（兜底，开发时省得手动复制）。
+
+约定：把 codex-bridge 的构建产物**复制一份到本工程目录**（`agent-go-proxy/libcodex_bridge.dylib`），代理优先加载它。这样即使 `codex-bridge/target` 被清掉，代理仍能正常刷额度/拉模型，不受影响。重编 bridge 后记得重新复制：
+
+```sh
+cd /Users/chenxy/workspace/codex/codex-bridge && cargo build --release --lib
+cp target/release/libcodex_bridge.dylib /Users/chenxy/workspace/codex/agent-go-proxy/
+```
+
+> 2026-08-23：codex submodule（`upstream/codex`）升级到最新 main（`c9b19deb09`），重编 bridge 通过，上游变动未破坏编译；`defaultBridgeLoginBin()` 的查找顺序改成本地副本优先。dylib 缺失时 dlopen 报 `no such file`，刷额度/拉模型会整批失败，就是这个文件被删了。
+
 Codex CLI 通过本地代理访问：
 
 ```sh
@@ -115,6 +132,15 @@ OPENAI 页每个账号可配置直连时用的模型/推理强度/速度，逻�
 - 三个下拉的可选项**由目录里每个模型各自携带**：模型（`display_name`/slug）、推理强度（`supported_reasoning_efforts`，`none|minimal|low|medium|high|xhigh|max|ultra`）、速度（`service_tiers`，外加一个固定的 `default`=标准）。换模型后推理强度/速度选项会变，前端换模型时清空另两项回落新模型默认值。
 - 下拉改动即存（`selected_model` / `selected_reasoning_effort` / `selected_service_tier`）。当前这三项**只存库**，「API Key 直连」目前只按 `selected_model` 匹配账号，推理强度/速度尚未回写进转发请求体。
 
+### 账号列表：过滤 / 分页 / 勾选 / 全局模型切换 / 批量删除
+
+OPENAI 页账号列表与 OUTLOOK 页对齐了同一套「过滤 + 分页 + 勾选」交互（纯前端，`openai_web.go` 内联 JS，后端接口未变）：
+
+- **过滤栏**：`名称/邮箱`（关键字，同时匹配 name 和 email）、`标签`（关键字）、`状态`（全部/有效/失效，判定复用 `isInvalid`）、`创建时间`（起止日期，按本地 yyyy-mm-dd 字符串比较）、`清空`。顶部「有效 X · 失效 Y」计数**始终基于全量数据**，不随过滤变化。
+- **分页 + 勾选**：表头首列「全选本页」复选框 + 每行复选框，底部分页条（首页/上下页/末页 + 10/20/50/100 每页）。勾选集合 `selectedIds` **仅当前页有效——翻页或改每页条数即 `clear()`**（与 OUTLOOK 一致，见该页说明）；`loadAccounts` 重载后会剔除已不存在的勾选 id。
+- **全局模型切换**：顶栏「全局模型」下拉，选项是所有账号 picker 里可见模型的并集。选中后把**所有已启用**账号的 `selected_model` 统一切成该模型（前端循环调 `POST /api/openai/accounts/{id}/settings`，清空推理/速度回落默认）。**目录里没有该模型的启用账号会跳过**（不硬塞一个账号没有、会导致永远选不中的模型），弹窗汇总切换/跳过数。
+- **批量删除**：顶栏红色「批量删除（N）」，对勾选账号循环调单删接口 `DELETE /api/openai/accounts/{id}`。**「是否连带删 OUTLOOK 同邮箱记录」只在开头询问一次**，本次批量全部按这一次回答带不带 `?outlook=1`；删完汇总清掉多少条 OUTLOOK 记录、哪些失败。`batchRunning` 期间禁用相关按钮防并发。
+
 ### 一键刷新全部额度 / 拉取全部模型
 
 OPENAI 页右上角两个批量按钮 = 对每个账号各点一次操作列的「额度」「模型」，**后台异步执行，前端不阻塞**。两者是各自独立的任务（`openaiJob` / `openaiModelsJob`），可以同时跑、互不阻塞；前端 `setupBatchButton` 工厂各持各的定时器，共用同一套「轮询 → 显示 `刷新中 3/7…` → 重载列表 → 有失败才弹清单」逻辑。
@@ -146,12 +172,15 @@ OPENAI 页右上角两个批量按钮 = 对每个账号各点一次操作列的�
 - 「+ 新增账号」/「修改」只维护邮箱 + 密码两项。**密码明文存 `outlook_login_tokens.password`**，供后续自动登录复用；编辑弹窗回填时 `GET /api/outlook/accounts/{id}/credentials` 会明文返回密码。这是本地工具下的有意例外，和「列表不返回敏感字段」的约定相反。skill 的 upsert 列表不含 `password`，登录不会覆盖它。
 - `GET /api/outlook/valid-emails` 返回「有 access token 且未过期」的邮箱列表，供外部脚本挑可用邮箱。过期判断放在 Go 里用 `time.Now()` 比，不走 MySQL `NOW()`（避开时区坑）。
 - `GET /api/outlook/unregistered-emails` 返回「还没注册 GPT 账号」的邮箱列表（`has_gpt_account=0`），供批量注册流程挑下一个邮箱。判定复用 `ListOutlookAccounts`，所以标记为 0 的行会先关联 `openai_accounts` 复算并回写——刚注册完的邮箱下一次调用立刻消失。同一邮箱可能有多行（唯一键是 `email+client_id+scope`），这里按邮箱去重保留最近更新的一条；带 `?valid=1` 时再叠加「token 未过期」条件。两个接口返回结构一致：`{ok,count,emails}`。
+- **过滤 / 分页 / 勾选**：过滤栏（邮箱、标签、Codex、刷新状态、注册GPT、创建时间区间、清空）+ 表头「全选本页」+ 每行复选框 + 底部分页条（10/20/50/100 每页）。勾选集合 `selectedIds` **仅当前页有效——翻页或改每页条数即 `clear()`**（早期是「跨页保持」，后按需求改成翻页即清空，避免批量按钮上的累计计数与当前页可见勾选对不上）。
+- **批量操作按钮**（顶栏，对勾选账号按顺序逐个跑，复用单账号接口）：`登录`（批量自动登录 Outlook，只对存了密码的）、`注册GPT`、`登录Codex`、`批量删除`。批量删除循环调 `DELETE /api/outlook/accounts/{id}`，二次确认后逐个删（含 token 与 cookie）。顶栏 `.top` 加了 `flex-wrap`，按钮一行放不下自动换行。
 
 ### 页面手动登录（拉起独立 Chrome）
 
 右上角「+ 登录账号」走 `outlook_login.go` + `cdp.go`，纯 Go，不依赖 skill、不调用外部脚本：
 
 - 代理拉起一个**独立临时 profile** 的 Chrome 窗口打开 `login.live.com`，用户自己在窗口里输账号密码、过验证码；代理只轮询状态，不做任何自动填表（这点和 skill 的自动登录不同）。
+- **这个登录 Chrome 也走固定本地代理 7899**（`launchChrome` 的 flags 里带 `--proxy-server=scopedLocalProxyURL`）。所有浏览器子进程启动时都用 `withoutProxyEnv` 剥掉 `HTTP(S)_PROXY` 环境变量，所以能否走 7899 **只看有没有显式 `--proxy-server` 参数**、不从 env 兜底；此前 `launchChrome`（Outlook 登录/批量登录）漏了这个参数是直连的，已补上，现在与 GPT 注册/登录（`launchGPTChrome`）、OPENAI 登录（`launchChromeWith`）统一。
 - 通信走 Chrome 的 `--remote-debugging-pipe`（fd3 读 / fd4 写、NUL 分隔 JSON），不是 `--remote-debugging-port`。端口模式的命令通道是 websocket，纯 Go 要么引依赖要么手写 RFC6455；管道模式只是两个 `os.Pipe`。只用**浏览器级**方法，不 attach 页面 session：`Target.getTargets`（看标签页 URL 判断登录到哪一步）、`Storage.getCookies`（取全域 cookie，含 HttpOnly 的会话 cookie）、`Browser.getVersion`（取真实 UA）、`Browser.close`。
 - 登录成功判据与 skill 状态机一致：URL 命中 `outlook.live.com/mail`、`outlook.office.com/mail` 或 `account.microsoft.com`。随后再开一次邮箱页，让 Outlook Web 建立自己的会话（顺带拿到 `outlook.live.com` 域 cookie），失败不致命——静默授权只依赖 `login.*` 域的会话 cookie。
 - 抓到 cookie 后**复用静默刷新那条链路**：`newOutlookCookieStore` → `silentAuthorizeOutlook`（authorize?prompt=none + PKCE）→ `outlookTokenUpdateFromResponse` → 落库。和行内「刷新 Token」按钮走同一份代码，字段口径必然一致。
