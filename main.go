@@ -416,6 +416,7 @@ func main() {
 	router.Get("/api/api-keys", srv.handleAPIKeysList)
 	router.Post("/api/api-keys", srv.handleAPIKeyCreate)
 	router.Put("/api/api-keys/{id}", srv.handleAPIKeyUpdate)
+	router.Post("/api/api-keys/{id}/toggle", srv.handleAPIKeyToggle)
 	router.Delete("/api/api-keys/{id}", srv.handleAPIKeyDelete)
 	router.Get("/api/openai/accounts", srv.handleAPIOpenAIAccounts)
 	router.Delete("/api/openai/accounts/{id}", srv.handleAPIOpenAIAccountDelete)

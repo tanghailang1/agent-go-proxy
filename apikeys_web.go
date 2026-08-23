@@ -57,6 +57,24 @@ func (p *proxyServer) handleAPIKeyUpdate(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, map[string]any{"ok": true}, nil)
 }
 
+func (p *proxyServer) handleAPIKeyToggle(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		http.Error(w, "bad api key id", http.StatusBadRequest)
+		return
+	}
+	enabled, err := p.store.ToggleAPIKey(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "api key not found", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, nil, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "enabled": enabled}, nil)
+}
+
 func (p *proxyServer) handleAPIKeyDelete(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil {
@@ -120,6 +138,12 @@ const apiKeysHTML = `
     .modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:22px}
     .empty{padding:38px 16px;text-align:center;color:var(--muted)}
     .err{color:var(--red);font-size:13px;min-height:18px;margin-top:4px}
+    .switch{position:relative;display:inline-block;width:42px;height:24px;vertical-align:middle;cursor:pointer}
+    .switch input{opacity:0;width:0;height:0;position:absolute}
+    .switch .slider{position:absolute;inset:0;background:#cbd3df;border-radius:24px;transition:background .16s ease}
+    .switch .slider::before{content:"";position:absolute;height:18px;width:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:transform .16s ease;box-shadow:0 1px 2px rgba(20,30,50,.25)}
+    .switch input:checked + .slider{background:var(--green)}
+    .switch input:checked + .slider::before{transform:translateX(18px)}
   </style>
 </head>
 <body>
@@ -140,7 +164,7 @@ const apiKeysHTML = `
     <div class="top"><h1>API Key · 密钥配置</h1><button class="btn-primary" id="add-btn">+ 添加配置</button></div>
     <section class="table">
       <table>
-        <thead><tr><th>名称</th><th>API Key</th><th style="width:150px">操作</th></tr></thead>
+        <thead><tr><th>名称</th><th>API Key</th><th style="width:90px">启用</th><th style="width:150px">操作</th></tr></thead>
         <tbody id="key-rows"></tbody>
       </table>
       <div class="empty" id="empty-tip" style="display:none">还没有配置。点击右上角「添加配置」新建一个。</div>
@@ -204,6 +228,9 @@ function renderRows(){
       '<td>' + (k.name ? esc(k.name) : '<span class="muted">未命名</span>') + '</td>' +
       '<td class="mono">' + maskKey(k.api_key) + '</td>' +
       '<td>' +
+        '<label class="switch"><input type="checkbox" data-toggle="' + k.id + '"' + (k.enabled ? ' checked' : '') + '><span class="slider"></span></label>' +
+      '</td>' +
+      '<td>' +
         '<button class="action" data-edit="' + k.id + '">编辑</button>' +
         '<button class="action delete-btn" data-delete="' + k.id + '">删除</button>' +
       '</td>' +
@@ -250,16 +277,32 @@ async function deleteKey(id){
   loadKeys().catch(() => {});
 }
 
+async function toggleKey(id, checkbox){
+  const rsp = await fetch('/api/api-keys/' + id + '/toggle', {method:'POST'});
+  if (!rsp.ok){
+    alert('切换失败：' + await rsp.text());
+    checkbox.checked = !checkbox.checked; // 失败回滚 UI
+    return;
+  }
+  const data = await rsp.json().catch(() => null);
+  const k = keys.find(x => String(x.id) === String(id));
+  if (k && data) k.enabled = !!data.enabled;
+}
+
 document.getElementById('add-btn').addEventListener('click', () => openModal(null));
 document.getElementById('cancel-btn').addEventListener('click', closeModal);
 document.getElementById('save-btn').addEventListener('click', () => saveKey().catch(err => errBox.textContent = String(err)));
 overlay.addEventListener('click', e => { if (e.target === overlay) closeModal(); });
+document.getElementById('key-rows').addEventListener('change', e => {
+  const tgl = e.target.closest('[data-toggle]');
+  if (tgl){ toggleKey(tgl.dataset.toggle, tgl).catch(() => {}); }
+});
 document.getElementById('key-rows').addEventListener('click', e => {
   const editBtn = e.target.closest('[data-edit]');
   if (editBtn){ const k = keys.find(x => String(x.id) === editBtn.dataset.edit); if (k) openModal(k); return; }
   const delBtn = e.target.closest('[data-delete]');
   if (delBtn){ deleteKey(delBtn.dataset.delete).catch(() => {}); return; }
-  if (e.target.closest('a,button,input,select')) return;
+  if (e.target.closest('a,button,input,select,label')) return;
   const row = e.target.closest('tr[data-href]');
   if (row) location.href = row.dataset.href;
 });

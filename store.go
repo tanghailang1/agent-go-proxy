@@ -210,10 +210,12 @@ type APIRoute struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
-// APIKey 是「API Key」页管理的密钥配置,只保存名称与 Key 两个字段。
+// APIKey 是「API Key」页管理的密钥配置,保存名称、Key 与启用开关。
 type APIKey struct {
-	ID        int64     `json:"id"`
-	Name      string    `json:"name"`
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	// Enabled 为 false 时,MatchAPIKeyID 不再命中这条 Key,请求不会走它的账号直连路径。
+	Enabled   bool      `json:"enabled"`
 	APIKey    string    `json:"api_key"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -473,6 +475,7 @@ func (s *Store) migrate(ctx context.Context) error {
 				id BIGINT AUTO_INCREMENT PRIMARY KEY,
 				name VARCHAR(128) NOT NULL DEFAULT '',
 				api_key VARCHAR(512) NOT NULL DEFAULT '',
+				enabled TINYINT(1) NOT NULL DEFAULT 1,
 				created_at DATETIME(6) NOT NULL,
 				updated_at DATETIME(6) NOT NULL,
 				INDEX idx_api_keys_updated_at (updated_at)
@@ -644,6 +647,10 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := s.ensureColumn(ctx, "api_routes", "multimodal", "TINYINT(1) NOT NULL DEFAULT 0 AFTER enabled"); err != nil {
+		return err
+	}
+	// 旧库补 api_keys.enabled,默认 1:已存在的 Key 迁移后保持启用,不改变原有行为。
+	if err := s.ensureColumn(ctx, "api_keys", "enabled", "TINYINT(1) NOT NULL DEFAULT 1 AFTER api_key"); err != nil {
 		return err
 	}
 	if err := s.ensureColumn(ctx, "openai_accounts", "status_json", "LONGTEXT NOT NULL AFTER codex_commit"); err != nil {
@@ -1168,12 +1175,12 @@ func (s *Store) UpsertOpenAIAccount(ctx context.Context, account OpenAIAccount) 
 	return id, err
 }
 
-// DeleteOpenAIAccount 删除 GPT 账号,并把 OUTLOOK 里同邮箱的邮箱记录(含 token 与 cookie)
-// 一并删掉——这两边本来就是同一个号的两半,留着孤儿邮箱记录只会让列表越攒越脏。
-// 返回顺带删掉的 outlook 行数,供页面提示。
+// DeleteOpenAIAccount 删除 GPT 账号。deleteOutlook=true 时,再把 OUTLOOK 里同邮箱的邮箱记录
+// (含 token 与 cookie)一并删掉——这两边本来是同一个号的两半;deleteOutlook=false 时只删 GPT
+// 账号本身,保留邮箱记录。返回顺带删掉的 outlook 行数,供页面提示(不级联时恒为 0)。
 //
 // 邮箱为空时**不做级联**:空串匹配不出「同一个人」,一旦按空串删会把所有没邮箱的行全清掉。
-func (s *Store) DeleteOpenAIAccount(ctx context.Context, id int64) (int64, error) {
+func (s *Store) DeleteOpenAIAccount(ctx context.Context, id int64, deleteOutlook bool) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -1188,12 +1195,14 @@ func (s *Store) DeleteOpenAIAccount(ctx context.Context, id int64) (int64, error
 		return 0, err
 	}
 	var outlookDeleted int64
-	if email = strings.TrimSpace(email); email != "" {
-		res, err := tx.ExecContext(ctx, `DELETE FROM outlook_login_tokens WHERE email=?`, email)
-		if err != nil {
-			return 0, err
+	if deleteOutlook {
+		if email = strings.TrimSpace(email); email != "" {
+			res, err := tx.ExecContext(ctx, `DELETE FROM outlook_login_tokens WHERE email=?`, email)
+			if err != nil {
+				return 0, err
+			}
+			outlookDeleted, _ = res.RowsAffected()
 		}
-		outlookDeleted, _ = res.RowsAffected()
 	}
 	return outlookDeleted, tx.Commit()
 }
@@ -2024,7 +2033,7 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 }
 
 func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, api_key, created_at, updated_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, api_key, enabled, created_at, updated_at
 		FROM api_keys ORDER BY updated_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
@@ -2033,7 +2042,7 @@ func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 	out := make([]APIKey, 0)
 	for rows.Next() {
 		var k APIKey
-		if err := rows.Scan(&k.ID, &k.Name, &k.APIKey, &k.CreatedAt, &k.UpdatedAt); err != nil {
+		if err := rows.Scan(&k.ID, &k.Name, &k.APIKey, &k.Enabled, &k.CreatedAt, &k.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, k)
@@ -2042,13 +2051,14 @@ func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 }
 
 // MatchAPIKeyID 判断客户端带来的 key 是否命中「API Key」页配置,命中返回其 id(用于 token 明细关联)。
+// 只匹配 enabled=1 的 Key:停用的 Key 不再命中,请求会落到其它转发计划而非走它的账号直连。
 func (s *Store) MatchAPIKeyID(ctx context.Context, key string) (int64, bool, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return 0, false, nil
 	}
 	var id int64
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM api_keys WHERE api_key=? ORDER BY id LIMIT 1`, key).Scan(&id)
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM api_keys WHERE api_key=? AND enabled=1 ORDER BY id LIMIT 1`, key).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -2146,12 +2156,34 @@ func (s *Store) CreateAPIKey(ctx context.Context, in APIKey) (int64, error) {
 		return 0, err
 	}
 	now := time.Now()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO api_keys (name, api_key, created_at, updated_at)
-		VALUES (?, ?, ?, ?)`, in.Name, in.APIKey, now, now)
+	// 新建默认启用;启用/停用之后统一走 ToggleAPIKey,编辑弹窗不改这个字段。
+	res, err := s.db.ExecContext(ctx, `INSERT INTO api_keys (name, api_key, enabled, created_at, updated_at)
+		VALUES (?, ?, 1, ?, ?)`, in.Name, in.APIKey, now, now)
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// ToggleAPIKey 翻转某条 Key 的启用状态并返回新值。
+// 只改 enabled、不动 updated_at,避免列表按 updated_at 排序时行序跳动(与 ToggleAPIRoute 一致)。
+func (s *Store) ToggleAPIKey(ctx context.Context, id int64) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE api_keys SET enabled = 1 - enabled WHERE id=?`, id)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected == 0 {
+		return false, sql.ErrNoRows
+	}
+	var enabled bool
+	if err := s.db.QueryRowContext(ctx, `SELECT enabled FROM api_keys WHERE id=?`, id).Scan(&enabled); err != nil {
+		return false, err
+	}
+	return enabled, nil
 }
 
 func (s *Store) UpdateAPIKey(ctx context.Context, id int64, in APIKey) error {

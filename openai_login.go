@@ -611,11 +611,32 @@ func (m *openAILoginManager) Refresh(id int64) error {
 	}
 
 	statusJSON, err := m.bridgeCallStatus([]byte(account.AuthJSON), []byte(m.baseURL))
+	if err != nil && looksRevoked(err) {
+		// access_token 被服务端提前吊销(exp 未到,所以 EnsureFreshAuth 没触发刷新):
+		// 强制刷新一次 refresh_token 再重试。refresh_token 仍有效则自愈;若强刷也失败,
+		// refreshAuth 已把 refresh_error 落库(→ 判失效),这里保留原始 401 错误继续走兜底。
+		if _, ferr := m.ForceRefreshAccount(ctx, id); ferr == nil {
+			if fresh, gerr := m.store.GetOpenAIAccount(ctx, id); gerr == nil {
+				account = fresh
+			}
+			statusJSON, err = m.bridgeCallStatus([]byte(account.AuthJSON), []byte(m.baseURL))
+		}
+	}
 	if err != nil {
 		_ = m.store.UpdateOpenAIAccountStatus(ctx, id, "", err.Error())
 		return err
 	}
 	return m.store.UpdateOpenAIAccountStatus(ctx, id, statusJSON, "")
+}
+
+// looksRevoked 判断额度/状态查询的报错是不是「access_token 被吊销 / 未授权」这类。
+// 命中时值得强制刷新一次 refresh_token 再重试,而不是直接判失败。
+func looksRevoked(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "token_revoked") || strings.Contains(s, "401") || strings.Contains(s, "unauthorized")
 }
 
 func (m *openAILoginManager) complete(id, state string, account *OpenAIAccount, message string) {

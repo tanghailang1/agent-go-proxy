@@ -52,7 +52,9 @@ func (p *proxyServer) handleAPIOpenAIAccountDelete(w http.ResponseWriter, r *htt
 		http.Error(w, "bad account id", http.StatusBadRequest)
 		return
 	}
-	outlookDeleted, err := p.store.DeleteOpenAIAccount(r.Context(), id)
+	// 默认只删 GPT 账号,保留 OUTLOOK 邮箱记录;带 ?outlook=1 才级联删同邮箱的邮箱记录。
+	deleteOutlook := r.URL.Query().Get("outlook") == "1"
+	outlookDeleted, err := p.store.DeleteOpenAIAccount(r.Context(), id, deleteOutlook)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			http.Error(w, "account not found", http.StatusNotFound)
@@ -445,7 +447,7 @@ async function loadAccounts(){
   document.getElementById('empty').style.display=items&&items.length?'none':'block';
   const list=items||[];
   const total=list.length;
-  // 失效 = 登录状态失效(需重新登录):refresh_error 非空、或 access token 已过期。其余算有效。
+  // 失效 = 登录状态失效(需重新登录):refresh_error 非空、额度查询报 token 吊销/401、或 access token 已过期。其余算有效。
   const bad=list.filter(isInvalid).length;
   const ok=total-bad;
   document.getElementById('account-count').innerHTML=total?('有效：<span class="cnt-ok">'+ok+'</span><span class="cnt-sep">·</span>失效：<span class="cnt-bad">'+bad+'</span>'):'';
@@ -482,10 +484,14 @@ function enabledCell(item){
   const tip=on?'点击停用：停用后该账号不再被请求选中':'点击启用';
   return '<td class="switch-cell"><button class="switch'+(on?' on':'')+'" data-toggle-id="'+item.id+'" type="button" title="'+esc(tip)+'">'+(on?'是':'否')+'</button></td>';
 }
-// isInvalid 判断这个账号是否登录状态失效(需重新登录):刷新被上游永久拒绝(refresh_error),
-// 或 access token 已过期。过期时间未知(零值)时不算失效,和 tokenText 的「未知」口径一致。
+// isInvalid 判断这个账号是否登录状态失效(需重新登录):刷新被上游永久拒绝(refresh_error)、
+// 额度查询报 token 吊销/401(status_error)、或 access token 已过期。
+// 过期时间未知(零值)时不算失效,和 tokenText 的「未知」口径一致。
 function isInvalid(item){
   if(item.refresh_error)return true;
+  // 额度查询报 token 被吊销/401,说明这号在上游已经失效(哪怕本地 token 名义没过期)。
+  // 其它查询失败(限流 429、网络错误、5xx)不算失效,避免误伤。
+  if(item.status_error&&/token_revoked|401/i.test(item.status_error))return true;
   const at=item.token_expires_at?new Date(item.token_expires_at):null;
   if(!at||isNaN(at.getTime())||at.getFullYear()<2000)return false;
   return at.getTime()<=Date.now();
@@ -652,8 +658,9 @@ setupBatchButton({btnId:'refresh-all-btn',startURL:'/api/openai/accounts/refresh
 setupBatchButton({btnId:'models-all-btn',startURL:'/api/openai/accounts/models-all',statusURL:'/api/openai/models-all',label:'拉取全部模型',busyLabel:'拉取中',doneLabel:'拉取完成'});
 document.getElementById('account-rows').addEventListener('click',async event=>{
   const button=event.target.closest('.delete-btn');
-  if(!button||!confirm('确认删除这个 GPT 账号吗？\n\n账号的数据库鉴权信息会一并删除；如果 OUTLOOK 里有同邮箱的邮箱记录（含 token 与 cookie），也会一起删掉。'))return;
-  const rsp=await fetch('/api/openai/accounts/'+button.dataset.id,{method:'DELETE'});
+  if(!button||!confirm('确认删除这个 GPT 账号吗？\n\n默认只删除该 GPT 账号的数据库鉴权信息，OUTLOOK 里的同邮箱邮箱记录会保留。'))return;
+  const alsoOutlook=confirm('是否同时删除 OUTLOOK 里同邮箱的邮箱记录（含 token 与 cookie）？\n\n确定 = 一并删除邮箱\n取消 = 只删 GPT 账号，保留邮箱');
+  const rsp=await fetch('/api/openai/accounts/'+button.dataset.id+(alsoOutlook?'?outlook=1':''),{method:'DELETE'});
   if(!rsp.ok){alert('删除失败：'+await rsp.text());return}
   const result=await rsp.json().catch(()=>({}));
   if(result.outlook_deleted)alert('已删除，同时清掉了 '+result.outlook_deleted+' 条同邮箱的 OUTLOOK 记录。');

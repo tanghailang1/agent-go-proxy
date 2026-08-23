@@ -279,6 +279,16 @@ const outlookHTML = `
     .row-check,#select-all-page{width:16px;height:16px;cursor:pointer;margin:0;vertical-align:middle}
     .batch-signup-btn{color:#0f8548;border-color:#bfe6cf;background:#f1fbf5;font-weight:600}.batch-signup-btn:hover:not(:disabled){background:#e6f7ee}
     .batch-login-btn{color:#5a4bc4;border-color:#cfc7f2;background:#f6f4ff;font-weight:600}.batch-login-btn:hover:not(:disabled){background:#efeaff}
+    .batch-outlook-login-btn{color:#0f8548;border-color:#bfe6cf;background:#f1fbf5;font-weight:600}.batch-outlook-login-btn:hover:not(:disabled){background:#e6f7ee}
+    /* 过滤栏 */
+    .filter-bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--line)}
+    .filter-bar .fi{display:flex;align-items:center;gap:6px}
+    .filter-bar label{font-size:13px;color:var(--muted);font-weight:600}
+    .filter-bar input,.filter-bar select{height:30px;font-size:13px}
+    .filter-bar input[type=text]{width:150px;padding:0 8px}
+    .filter-bar input[type=date]{width:140px;padding:0 8px}
+    .filter-bar .filter-dash{color:var(--muted)}
+    .filter-bar .filter-clear{height:30px;padding:0 10px;font-size:13px}
     .pager{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-top:1px solid var(--line);flex-wrap:wrap}
     .pager-info{font-size:13px;color:var(--muted)}
     .pager-nav{display:flex;align-items:center;gap:6px}
@@ -302,7 +312,7 @@ const outlookHTML = `
     </nav>
   </aside>
   <main class="page">
-    <div class="top"><h1>OUTLOOK · 已登录账号<span class="count-badge" id="account-count"></span></h1><span class="master-toggle" title="每 10 分钟自动刷新一次全部账号的 token,让登录态在过期前被续上">定时刷新<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><button class="btn-primary" id="login-btn" type="button">+ 登录账号</button><button id="add-btn" type="button">+ 新增账号</button><button id="refresh-all-btn" type="button" title="逐个刷新所有有 token 的账号(后台异步执行)">刷新全部 Token</button><button class="batch-signup-btn" id="batch-signup-btn" type="button" title="对下方勾选的账号,按顺序逐个自动注册 GPT" disabled>注册GPT</button><button class="batch-login-btn" id="batch-login-btn" type="button" title="对下方勾选的账号,按顺序逐个登录 Codex" disabled>登录Codex</button></div>
+    <div class="top"><h1>OUTLOOK · 已登录账号<span class="count-badge" id="account-count"></span></h1><span class="master-toggle" title="每 10 分钟自动刷新一次全部账号的 token,让登录态在过期前被续上">定时刷新<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><button class="btn-primary" id="login-btn" type="button">+ 登录账号</button><button id="add-btn" type="button">+ 新增账号</button><button id="refresh-all-btn" type="button" title="逐个刷新所有有 token 的账号(后台异步执行)">刷新全部 Token</button><button class="batch-outlook-login-btn" id="batch-outlook-login-btn" type="button" title="对下方勾选、且保存了密码的账号,按顺序逐个自动登录 Outlook" disabled>登录</button><button class="batch-signup-btn" id="batch-signup-btn" type="button" title="对下方勾选的账号,按顺序逐个自动注册 GPT" disabled>注册GPT</button><button class="batch-login-btn" id="batch-login-btn" type="button" title="对下方勾选的账号,按顺序逐个登录 Codex" disabled>登录Codex</button></div>
     <div class="notice">点「+ 登录账号」会弹出一个独立 profile 的 Chrome 窗口，你手动登录完成后自动抓取 cookie 与 token 入库（不会用你日常的 Chrome，也不会碰它的 cookie）。数据存在 <span class="mono">outlook_login_tokens</span> 表，与 outlook-login-automation skill 共用。点「刷新 Token」用库里 cookie 走 authorize?prompt=none 静默流程同时刷新 access / refresh token，无需重新登录。</div>
     <section class="panel">
       <div class="login-box" id="login-box">
@@ -314,6 +324,15 @@ const outlookHTML = `
         <div class="login-title" id="gpt-title">GPT 任务</div>
         <div class="small login-detail" id="gpt-status"></div>
         <div class="modal-actions"><button id="gpt-cancel" type="button">取消任务</button></div>
+      </div>
+      <div class="filter-bar">
+        <div class="fi"><label for="filter-email">邮箱</label><input id="filter-email" type="text" placeholder="包含关键字" autocomplete="off"></div>
+        <div class="fi"><label for="filter-tags">标签</label><input id="filter-tags" type="text" placeholder="包含关键字" autocomplete="off"></div>
+        <div class="fi"><label for="filter-codex">Codex</label><select id="filter-codex"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div>
+        <div class="fi"><label for="filter-status">刷新状态</label><select id="filter-status"><option value="">全部</option><option value="ok">正常</option><option value="bad">失败</option><option value="none">未刷新</option></select></div>
+        <div class="fi"><label for="filter-gpt">注册GPT</label><select id="filter-gpt"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div>
+        <div class="fi"><label for="filter-date-from">创建时间</label><input id="filter-date-from" type="date" title="起始日期(含)"><span class="filter-dash">~</span><input id="filter-date-to" type="date" title="结束日期(含)"></div>
+        <button class="filter-clear" id="filter-clear" type="button">清空</button>
       </div>
       <table>
         <thead><tr><th class="col-sel"><input type="checkbox" id="select-all-page" title="全选/取消本页"></th><th>账号</th><th>标签</th><th>Codex</th><th>套餐/租户</th><th>Access Token 过期</th><th>Cookie</th><th>刷新状态</th><th>创建时间</th><th>操作</th></tr></thead>
@@ -385,20 +404,50 @@ function statusPill(item){
   if(!s)return '<span class="pill st-none">-</span>';
   return '<span class="pill st-ok">'+esc(s)+'</span>';
 }
-// ===== 分页 + 勾选状态(排序沿用后端返回顺序,不改)=====
+// ===== 分页 + 过滤 + 勾选状态(排序沿用后端返回顺序,不改)=====
 let allAccounts=[];            // 当前完整列表(后端顺序)
+let viewAccounts=[];           // 过滤后的列表(分页/渲染都基于它)
 let currentPage=1;            // 1 基页码
-let pageSize=20;             // 每页条数
+let pageSize=10;             // 每页条数
 let batchRunning=false;       // 批量任务进行中(禁用单账号/批量按钮,避免并发)
 const selectedIds=new Set();  // 已勾选账号 id(字符串),跨页/重载保持
+// 过滤条件:标签(子串)/Codex(是否)/刷新状态,由过滤栏控件驱动。
+const filters={email:'',tags:'',codex:'',status:'',gpt:'',dateFrom:'',dateTo:''};
+function isCodexYes(a){return !!(a.has_codex_account||a.has_gpt_account)}
+function isGptYes(a){return !!(a.registered_gpt_account||a.has_gpt_account)}
+function statusKind(a){if(a.last_refresh_error)return 'bad';if(a.last_refresh_status)return 'ok';return 'none'}
+// 把创建时间归一成本地 yyyy-mm-dd,便于和日期选择器的值直接字符串比较(精确到天)。
+function ymd(v){const d=v?new Date(v):null;if(!d||isNaN(d.getTime()))return '';const p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())}
+function applyFilters(list){
+  const tag=filters.tags.trim().toLowerCase();
+  const email=filters.email.trim().toLowerCase();
+  return list.filter(a=>{
+    if(email&&!String(a.email||'').toLowerCase().includes(email))return false;
+    if(tag&&!String(a.tags||'').toLowerCase().includes(tag))return false;
+    if(filters.codex==='yes'&&!isCodexYes(a))return false;
+    if(filters.codex==='no'&&isCodexYes(a))return false;
+    if(filters.status&&statusKind(a)!==filters.status)return false;
+    if(filters.gpt==='yes'&&!isGptYes(a))return false;
+    if(filters.gpt==='no'&&isGptYes(a))return false;
+    if(filters.dateFrom||filters.dateTo){
+      const d=ymd(a.created_at);
+      if(!d)return false;
+      if(filters.dateFrom&&d<filters.dateFrom)return false;
+      if(filters.dateTo&&d>filters.dateTo)return false;
+    }
+    return true;
+  });
+}
 function selectedInOrder(){return allAccounts.filter(a=>selectedIds.has(String(a.id))).map(a=>String(a.id))}
 function emailOf(id){const a=allAccounts.find(x=>String(x.id)===String(id));return a?(a.email||('#'+id)):('#'+id)}
-function currentPageIds(){const start=(currentPage-1)*pageSize;return allAccounts.slice(start,start+pageSize).map(a=>String(a.id))}
+function currentPageIds(){const start=(currentPage-1)*pageSize;return viewAccounts.slice(start,start+pageSize).map(a=>String(a.id))}
+function selectedWithPassword(){return selectedInOrder().filter(id=>{const a=allAccounts.find(x=>String(x.id)===String(id));return a&&a.has_password})}
 function updateBatchButtons(){
-  const n=selectedInOrder().length,running=batchRunning||!!gptId;
-  const su=document.getElementById('batch-signup-btn'),lg=document.getElementById('batch-login-btn');
+  const n=selectedInOrder().length,running=batchRunning||!!gptId||!!currentLoginId;
+  const su=document.getElementById('batch-signup-btn'),lg=document.getElementById('batch-login-btn'),ol=document.getElementById('batch-outlook-login-btn');
   if(su){su.textContent='注册GPT'+(n?'（'+n+'）':'');su.disabled=running||!n}
   if(lg){lg.textContent='登录Codex'+(n?'（'+n+'）':'');lg.disabled=running||!n}
+  if(ol){const m=selectedWithPassword().length;ol.textContent='登录'+(m?'（'+m+'）':'');ol.disabled=running||!m}
 }
 async function loadAccounts(){
   const rsp=await fetch('/api/outlook/accounts',{cache:'no-store'});if(!rsp.ok)throw new Error(await rsp.text());
@@ -433,16 +482,20 @@ function rowHtml(item){
     '</tr>';
 }
 function renderPage(){
-  const total=allAccounts.length;
+  viewAccounts=applyFilters(allAccounts);
+  const total=viewAccounts.length;
   const maxPage=Math.max(1,Math.ceil(total/pageSize));
   if(currentPage<1)currentPage=1;if(currentPage>maxPage)currentPage=maxPage;
   const start=(currentPage-1)*pageSize;
-  const pageItems=allAccounts.slice(start,start+pageSize);
+  const pageItems=viewAccounts.slice(start,start+pageSize);
   document.getElementById('account-rows').innerHTML=pageItems.map(rowHtml).join('');
-  document.getElementById('empty').style.display=total?'none':'block';
+  const emptyEl=document.getElementById('empty');
+  emptyEl.style.display=total?'none':'block';
+  if(!total)emptyEl.textContent=allAccounts.length?'没有符合当前过滤条件的账号。':'暂无已登录的 Outlook 账号。点右上角「+ 登录账号」开始。';
   renderPager(total,maxPage,start,pageItems.length);
   updateSelectAll();
-  const bad=allAccounts.filter(needsLogin).length,ok=total-bad;
+  // 有效/失效计数基于全量数据集,不随过滤变化
+  const bad=allAccounts.filter(needsLogin).length,ok=allAccounts.length-bad;
   document.getElementById('account-count').innerHTML=total?('有效：<span class="cnt-ok">'+ok+'</span><span class="cnt-sep">·</span>失效：<span class="cnt-bad">'+bad+'</span>'):'';
   updateBatchButtons();
 }
@@ -458,7 +511,7 @@ function renderPager(total,maxPage,start,pageCount){
       '<span class="pager-cur">'+currentPage+' / '+maxPage+'</span>'+
       '<button id="page-next" type="button"'+(currentPage>=maxPage?' disabled':'')+'>下一页 ›</button>'+
       '<button id="page-last" type="button"'+(currentPage>=maxPage?' disabled':'')+'>末页 »</button>'+
-      '<select id="page-size">'+[20,50,100].map(n=>'<option value="'+n+'"'+(n===pageSize?' selected':'')+'>'+n+'/页</option>').join('')+'</select>'+
+      '<select id="page-size">'+[10,20,50,100].map(n=>'<option value="'+n+'"'+(n===pageSize?' selected':'')+'>'+n+'/页</option>').join('')+'</select>'+
     '</span>';
 }
 // 更新本页全选框(勾满=选中、部分=半选)与分页条「已选」计数,不重排行
@@ -467,7 +520,7 @@ function updateSelectAll(){
   const selAll=document.getElementById('select-all-page');
   if(selAll){const c=pageIds.filter(id=>selectedIds.has(id)).length;selAll.checked=pageIds.length>0&&c===pageIds.length;selAll.indeterminate=c>0&&c<pageIds.length}
   const info=document.querySelector('#pager .pager-info');
-  if(info){const total=allAccounts.length,start=(currentPage-1)*pageSize,to=Math.min(start+pageSize,total);info.textContent='共 '+total+' 条，第 '+(total?start+1:0)+'–'+to+' 条 · 已选 '+selectedInOrder().length}
+  if(info){const total=viewAccounts.length,start=(currentPage-1)*pageSize,to=Math.min(start+pageSize,total);info.textContent='共 '+total+' 条，第 '+(total?start+1:0)+'–'+to+' 条 · 已选 '+selectedInOrder().length}
   updateBatchButtons();
 }
 // ===== 刷新全部 Token(后台异步 + 轮询进度,页面不卡住)=====
@@ -721,12 +774,19 @@ function pollLogin(){
 }
 document.getElementById('account-rows').addEventListener('click',async event=>{
   const button=event.target.closest('.login-btn');if(!button||button.disabled)return;
+  if(batchRunning){alert('批量登录进行中，先等它结束。');return}
   const label=button.textContent;button.disabled=true;button.classList.add('busy');button.textContent='启动中…';
   try{await startAutoLogin(button.dataset.loginId)}
   catch(err){alert('启动自动登录失败：'+err.message)}
   finally{button.disabled=false;button.classList.remove('busy');button.textContent=label}
 });
 document.getElementById('login-cancel').addEventListener('click',async()=>{
+  // 批量登录时:取消当前账号的登录任务并跳到下一个,不终止整个批量,框也不关。
+  if(batchLoginTaskId){
+    const bid=batchLoginTaskId;batchLoginTaskId=null;
+    await fetch('/api/outlook/logins/'+bid+'/cancel',{method:'POST'}).catch(()=>{});
+    return;
+  }
   const id=currentLoginId;currentLoginId=null;clearTimeout(loginPollTimer);
   if(id)await fetch('/api/outlook/logins/'+id+'/cancel',{method:'POST'}).catch(()=>{});
   hideLoginBox();
@@ -796,7 +856,7 @@ document.getElementById('select-all-page').addEventListener('change',event=>{
 // 分页按钮(委托,分页条每次重绘)
 document.getElementById('pager').addEventListener('click',event=>{
   const b=event.target.closest('button');if(!b)return;
-  const maxPage=Math.max(1,Math.ceil(allAccounts.length/pageSize));
+  const maxPage=Math.max(1,Math.ceil(viewAccounts.length/pageSize));
   if(b.id==='page-first')currentPage=1;
   else if(b.id==='page-prev')currentPage=Math.max(1,currentPage-1);
   else if(b.id==='page-next')currentPage=Math.min(maxPage,currentPage+1);
@@ -806,7 +866,35 @@ document.getElementById('pager').addEventListener('click',event=>{
 });
 document.getElementById('pager').addEventListener('change',event=>{
   const sel=event.target.closest('#page-size');if(!sel)return;
-  pageSize=parseInt(sel.value,10)||20;currentPage=1;renderPage();
+  pageSize=parseInt(sel.value,10)||10;currentPage=1;renderPage();
+});
+// ===== 过滤栏:标签/Codex/刷新状态,改动即回到第 1 页重渲染 =====
+function onFilterChange(){
+  filters.email=document.getElementById('filter-email').value;
+  filters.tags=document.getElementById('filter-tags').value;
+  filters.codex=document.getElementById('filter-codex').value;
+  filters.status=document.getElementById('filter-status').value;
+  filters.gpt=document.getElementById('filter-gpt').value;
+  filters.dateFrom=document.getElementById('filter-date-from').value;
+  filters.dateTo=document.getElementById('filter-date-to').value;
+  currentPage=1;renderPage();
+}
+document.getElementById('filter-email').addEventListener('input',onFilterChange);
+document.getElementById('filter-tags').addEventListener('input',onFilterChange);
+document.getElementById('filter-codex').addEventListener('change',onFilterChange);
+document.getElementById('filter-status').addEventListener('change',onFilterChange);
+document.getElementById('filter-gpt').addEventListener('change',onFilterChange);
+document.getElementById('filter-date-from').addEventListener('change',onFilterChange);
+document.getElementById('filter-date-to').addEventListener('change',onFilterChange);
+document.getElementById('filter-clear').addEventListener('click',()=>{
+  document.getElementById('filter-email').value='';
+  document.getElementById('filter-tags').value='';
+  document.getElementById('filter-codex').value='';
+  document.getElementById('filter-status').value='';
+  document.getElementById('filter-gpt').value='';
+  document.getElementById('filter-date-from').value='';
+  document.getElementById('filter-date-to').value='';
+  onFilterChange();
 });
 // ===== 批量注册GPT / 登录Codex:对勾选账号按顺序逐个跑,复用单账号接口 =====
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -853,6 +941,55 @@ async function runGptBatch(kind){
 }
 document.getElementById('batch-signup-btn').addEventListener('click',()=>runGptBatch('signup'));
 document.getElementById('batch-login-btn').addEventListener('click',()=>runGptBatch('login'));
+// ===== 批量登录 Outlook:对勾选且有密码的账号,按顺序逐个自动登录(复用行内登录接口)=====
+let batchLoginTaskId=null;    // 批量登录当前账号的任务 id(供「取消登录」跳过当前账号)
+let batchLoginTitle='';
+// awaitOutlookLogin 起一次自动登录并轮询到终态返回;被取消时返回 {state:'cancelled'} 继续下一个。
+async function awaitOutlookLogin(id){
+  const rsp=await fetch('/api/outlook/accounts/'+id+'/login',{method:'POST'});
+  if(!rsp.ok)throw new Error(await rsp.text());
+  const taskId=(await rsp.json()).id;
+  batchLoginTaskId=taskId;
+  try{
+    while(true){
+      await sleep(1500);
+      if(batchLoginTaskId!==taskId)return {state:'cancelled'}; // 被「取消登录」跳过
+      const r=await fetch('/api/outlook/logins/'+taskId,{cache:'no-store'});
+      if(!r.ok)throw new Error(await r.text());
+      const st=await r.json();
+      if(st.state==='waiting'||st.state==='capturing'){showLoginBox(batchLoginTitle,st.message||'',true);continue}
+      return st;
+    }
+  }finally{if(batchLoginTaskId===taskId)batchLoginTaskId=null}
+}
+async function runLoginBatch(){
+  if(batchRunning||gptId||currentLoginId){alert('已有登录或批量任务在进行中，先等它结束。');return}
+  const ids=selectedWithPassword();
+  const skipped=selectedInOrder().length-ids.length;
+  if(!ids.length){alert('勾选的账号里没有保存了密码、可自动登录的账号。');return}
+  let tip='将对勾选中保存了密码的 '+ids.length+' 个账号,按顺序逐个自动登录 Outlook。';
+  if(skipped)tip+='\n(另有 '+skipped+' 个没保存密码,已跳过)';
+  tip+='\n每个会弹出独立 Chrome 窗口;某个卡住(验证码/两步验证)时点「取消登录」可跳过它继续下一个。\n确认开始？';
+  if(!confirm(tip))return;
+  batchRunning=true;updateBatchButtons();
+  const results=[];
+  for(let i=0;i<ids.length;i++){
+    const id=ids[i];batchLoginTitle='批量登录 '+(i+1)+'/'+ids.length+'：'+emailOf(id);
+    showLoginBox(batchLoginTitle,'启动中…',true);
+    try{const st=await awaitOutlookLogin(id);results.push({email:emailOf(id),state:st.state,error:st.error||st.message||''})}
+    catch(err){results.push({email:emailOf(id),state:'error',error:(err&&err.message)||String(err)})}
+    await loadAccounts().catch(()=>{}); // 刷新状态,勾选保留
+  }
+  batchRunning=false;batchLoginTaskId=null;updateBatchButtons();
+  const ok=results.filter(r=>r.state==='completed').length;
+  const bad=results.filter(r=>r.state!=='completed');
+  showLoginBox('批量登录完成','成功 '+ok+' · 未完成 '+bad.length,false);
+  let msg='批量登录完成：\n成功 '+ok+' 个，未完成 '+bad.length+' 个。';
+  if(bad.length)msg+='\n\n未完成：\n'+bad.map(r=>'· '+r.email+'：'+(r.state||'未知')+(r.error?'（'+r.error+'）':'')).join('\n');
+  alert(msg);
+  setTimeout(hideLoginBox,4000);
+}
+document.getElementById('batch-outlook-login-btn').addEventListener('click',()=>runLoginBatch().catch(err=>alert('批量登录失败：'+err.message)));
 loadAccounts().catch(err=>alert('加载账号失败：'+err.message));
 </script>
 </body>
