@@ -724,9 +724,12 @@ func defaultBridgeLoginBin() string {
 	if runtime.GOOS == "linux" {
 		extension = ".so"
 	}
+	// 优先用「二进制同目录」的本地副本:从 codex-bridge 的产物复制过来一份放在本工程目录,
+	// 这样即使 codex-bridge/target 被清掉,代理仍能加载,不受影响。找不到本地副本时再回落
+	// 到 codex-bridge 的构建产物(开发时直接引用,省去手动复制)。
 	candidates := []string{
-		filepath.Join("..", "codex-bridge", "target", "release", "libcodex_bridge"+extension),
 		filepath.Join(filepath.Dir(os.Args[0]), "libcodex_bridge"+extension),
+		filepath.Join("..", "codex-bridge", "target", "release", "libcodex_bridge"+extension),
 	}
 	for _, candidate := range candidates {
 		if path, err := filepath.Abs(candidate); err == nil {

@@ -105,6 +105,7 @@ func launchChrome(startURL string) (*chromeSession, error) {
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-background-networking",
+		"--proxy-server=" + scopedLocalProxyURL, // 与 GPT/OPENAI 登录一致,Outlook 登录浏览器也走固定本地代理 7899
 		"--window-size=1120,860",
 	})
 }

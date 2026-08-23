@@ -371,7 +371,7 @@ const openAIHTML = `
     *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}.app{display:flex;min-height:100vh}
     .sidebar{width:208px;flex-shrink:0;background:#fff;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;align-self:flex-start;height:100vh;transition:width .16s ease,padding .16s ease}.sidebar .brand-row{display:flex;align-items:center;gap:8px;padding:6px 2px 18px 10px}.sidebar .brand{font-size:13px;font-weight:700;color:var(--muted);letter-spacing:.06em;flex:1;white-space:nowrap;overflow:hidden}.sidebar-toggle{width:30px;height:30px;padding:0;border-radius:7px;border:1px solid var(--line);background:#fff;color:#667284;font-weight:800}.app.sidebar-collapsed .sidebar{width:58px;padding-left:10px;padding-right:10px}.app.sidebar-collapsed .brand{display:none}.app.sidebar-collapsed .nav-item{padding:10px 0;text-align:center;font-size:0}.app.sidebar-collapsed .nav-item::first-letter{font-size:15px}.app.sidebar-collapsed .sidebar-toggle{transform:rotate(180deg)}
     .nav-item{display:block;padding:10px 12px;border-radius:8px;color:var(--text);font-weight:500;margin-bottom:4px;text-decoration:none}.nav-item:hover{background:#eef2fa}.nav-item.active{background:#eaf1ff;color:var(--blue);font-weight:600}
-    .page{flex:1;min-width:0;padding:22px 28px 56px}.top{display:flex;align-items:center;gap:16px}.top h1{font-size:18px;font-weight:600;margin:0;flex:1}button,input{height:42px;border:1px solid var(--line);border-radius:7px;background:#fff;padding:0 14px;font:inherit;color:var(--text)}button{cursor:pointer;transition:transform .06s ease,box-shadow .12s ease,background .12s ease}button:active:not(:disabled){transform:translateY(1px) scale(.985);box-shadow:inset 0 2px 7px rgba(20,30,50,.16)}button:disabled{opacity:.6;cursor:not-allowed}button.busy::before{content:'';display:inline-block;width:11px;height:11px;margin-right:7px;vertical-align:-1px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.btn-primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}.btn-primary:hover{background:#265fd0}.panel{margin-top:18px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 3px rgba(20,30,50,.05);overflow-x:auto}
+    .page{flex:1;min-width:0;padding:22px 28px 56px}.top{display:flex;align-items:center;flex-wrap:wrap;gap:16px}.top h1{font-size:18px;font-weight:600;margin:0;flex:1}button,input{height:42px;border:1px solid var(--line);border-radius:7px;background:#fff;padding:0 14px;font:inherit;color:var(--text)}button{cursor:pointer;transition:transform .06s ease,box-shadow .12s ease,background .12s ease}button:active:not(:disabled){transform:translateY(1px) scale(.985);box-shadow:inset 0 2px 7px rgba(20,30,50,.16)}button:disabled{opacity:.6;cursor:not-allowed}button.busy::before{content:'';display:inline-block;width:11px;height:11px;margin-right:7px;vertical-align:-1px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.btn-primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}.btn-primary:hover{background:#265fd0}.panel{margin-top:18px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 3px rgba(20,30,50,.05);overflow-x:auto}
     tbody tr.row-link{cursor:pointer}tbody tr.row-link:hover{background:#fafcff}
     .login-box{display:none;padding:18px 22px;border-bottom:1px solid var(--line);background:#f8fbff}.login-box.show{display:block}.login-title{font-weight:600}.login-url{display:block;margin-top:8px;color:var(--blue);word-break:break-all}.small{font-size:12px;color:var(--muted)}table{width:100%;min-width:1260px;border-collapse:collapse}th,td{padding:16px 18px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle;white-space:nowrap}tbody tr:last-child td{border-bottom:0}th{font-size:12px;color:#606a7a;font-weight:600;background:#fbfcfe}.pill{display:inline-block;border-radius:6px;padding:3px 9px;font-size:13px;font-weight:600}.plan{color:var(--purple);background:#f4f1ff;border:1px solid #ddd4ff}.account-id{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#526074;line-height:1.7}.delete-btn{height:32px;color:var(--red);border-color:#f0b3b3;background:#fff6f6}.refresh-btn{height:32px;margin-right:6px}.usage{font-size:12px;line-height:1.5;color:#526074}.tag-btn{height:auto;max-width:92px;padding:3px 9px;border-radius:6px;border:1px solid #d8e0eb;background:#f7f9fc;color:#526074;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:none;font-size:13px;font-weight:600}.tag-btn:hover{background:#eef2fa;border-color:#c7d3e4;color:#334155}.empty{padding:28px;color:var(--muted);text-align:center}.notice{margin-top:12px;color:var(--muted)}
     /* 操作列:4 个按钮排成 2×2 等宽网格,比一字排开窄得多,也不会参差换行 */
@@ -400,6 +400,26 @@ const openAIHTML = `
     .switch:hover{border-color:#b8c7dc}.switch.on{background:var(--green);border-color:var(--green);color:#fff}.switch.on:hover{background:#0f8548}
     tbody tr.off td{opacity:.55}tbody tr.off td:last-child,tbody tr.off td.switch-cell{opacity:1}
     .mini-quota{min-width:200px}.mini-line{font-size:12px;font-weight:600;white-space:nowrap}.mini-label{display:inline-block;color:#4b5563;font-weight:600;font-size:11px;padding:1px 8px;margin-right:6px;border-radius:999px;background:#eef1f6}.mini-progress{height:7px;border-radius:5px;background:#e8edf5;overflow:hidden;margin:8px 0 0;max-width:200px}.mini-progress:last-child{margin-bottom:0}.mini-progress span{display:block;height:100%;background:var(--blue)}.mini-reset{font-size:11px;color:var(--muted);margin-top:4px}.mini-line+.mini-progress+.mini-reset+.mini-line{margin-top:10px}.detail-btn{display:inline-flex;height:32px;align-items:center;padding:0 12px;margin-right:6px;border:1px solid var(--line);border-radius:7px;color:var(--text);text-decoration:none;background:#fff}
+    /* 过滤栏 / 分页 / 勾选 / 批量删除 / 全局模型切换,与 OUTLOOK 页对齐 */
+    .filter-bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--line)}
+    .filter-bar .fi{display:flex;align-items:center;gap:6px}
+    .filter-bar label{font-size:13px;color:var(--muted);font-weight:600}
+    .filter-bar input,.filter-bar select{height:30px;font-size:13px}
+    .filter-bar input[type=text]{width:170px;padding:0 8px}
+    .filter-bar input[type=date]{width:140px;padding:0 8px}
+    .filter-bar .filter-dash{color:var(--muted)}
+    .filter-bar .filter-clear{height:30px;padding:0 10px;font-size:13px}
+    th.col-sel,td.col-sel{width:34px;text-align:center;padding-left:12px;padding-right:6px}
+    .row-check,#select-all-page{width:16px;height:16px;cursor:pointer;margin:0;vertical-align:middle}
+    .pager{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-top:1px solid var(--line);flex-wrap:wrap}
+    .pager-info{font-size:13px;color:var(--muted)}
+    .pager-nav{display:flex;align-items:center;gap:6px}
+    .pager-nav button{height:30px;padding:0 10px;font-size:13px}
+    .pager-cur{font-size:13px;color:#4b5563;font-weight:600;padding:0 6px}
+    .pager-nav select{height:30px}
+    .batch-delete-btn{color:var(--red);border-color:#f0b3b3;background:#fff6f6;font-weight:600}.batch-delete-btn:hover:not(:disabled){background:#fff1f1}
+    .global-model{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--muted)}
+    .global-model select{height:34px;font-size:13px;max-width:220px;color:var(--text)}
   </style>
 </head>
 <body>
@@ -417,7 +437,7 @@ const openAIHTML = `
     </nav>
   </aside>
   <main class="page">
-    <div class="top"><h1>OPENAI · GPT 账号<span class="count-badge" id="account-count"></span></h1><span class="master-toggle" title="每 5 分钟自动刷新一次全部账号额度；关掉后只在请求返回 429 时才补刷">定时刷额度<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><span class="master-toggle">全部启用<button class="switch" id="toggle-all" type="button" disabled>-</button></span><button class="btn-primary" id="login-btn" type="button">+ 登录 GPT 账号</button><button id="refresh-all-btn" type="button" title="逐个刷新所有账号的额度(后台异步执行)">刷新全部额度</button><button id="models-all-btn" type="button" title="逐个拉取所有账号的可用模型目录(后台异步执行)">拉取全部模型</button></div>
+    <div class="top"><h1>OPENAI · GPT 账号<span class="count-badge" id="account-count"></span></h1><span class="master-toggle" title="每 5 分钟自动刷新一次全部账号额度；关掉后只在请求返回 429 时才补刷">定时刷额度<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><span class="master-toggle">全部启用<button class="switch" id="toggle-all" type="button" disabled>-</button></span><button class="btn-primary" id="login-btn" type="button">+ 登录 GPT 账号</button><button id="refresh-all-btn" type="button" title="逐个刷新所有账号的额度(后台异步执行)">刷新全部额度</button><button id="models-all-btn" type="button" title="逐个拉取所有账号的可用模型目录(后台异步执行)">拉取全部模型</button><span class="global-model" title="把下面所有【已启用】账号的模型统一切换成所选模型;账号目录里没有该模型的会自动跳过"><label for="global-model">全局模型</label><select id="global-model"><option value="">切换…</option></select></span><button class="batch-delete-btn" id="batch-delete-btn" type="button" title="删除下方勾选的 GPT 账号" disabled>批量删除</button></div>
     <div class="notice">登录由 Codex Bridge 发起。鉴权信息直接保存到 MySQL，页面和列表 API 不返回 token。右上角「刷新全部额度」「拉取全部模型」等于对每个账号各点一次「额度」「模型」，后台异步执行、互不影响，页面可继续操作。</div>
     <section class="panel">
       <div class="login-box" id="login-box">
@@ -425,10 +445,18 @@ const openAIHTML = `
         <a class="login-url" id="login-url" target="_blank" rel="noreferrer"></a>
         <div class="small" id="login-status"></div>
       </div>
+      <div class="filter-bar">
+        <div class="fi"><label for="filter-email">名称/邮箱</label><input id="filter-email" type="text" placeholder="包含关键字" autocomplete="off"></div>
+        <div class="fi"><label for="filter-tags">标签</label><input id="filter-tags" type="text" placeholder="包含关键字" autocomplete="off"></div>
+        <div class="fi"><label for="filter-status">状态</label><select id="filter-status"><option value="">全部</option><option value="ok">有效</option><option value="bad">失效</option></select></div>
+        <div class="fi"><label for="filter-date-from">创建时间</label><input id="filter-date-from" type="date" title="起始日期(含)"><span class="filter-dash">~</span><input id="filter-date-to" type="date" title="结束日期(含)"></div>
+        <button class="filter-clear" id="filter-clear" type="button">清空</button>
+      </div>
       <table>
-        <thead><tr><th>名称</th><th>邮箱</th><th>标签</th><th>ChatGPT Account ID</th><th>套餐</th><th>额度使用</th><th>Token 过期</th><th>模型配置</th><th>创建时间</th><th>启用</th><th>操作</th></tr></thead>
+        <thead><tr><th class="col-sel"><input type="checkbox" id="select-all-page" title="全选/取消本页"></th><th>名称</th><th>邮箱</th><th>标签</th><th>ChatGPT Account ID</th><th>套餐</th><th>额度使用</th><th>Token 过期</th><th>模型配置</th><th>创建时间</th><th>启用</th><th>操作</th></tr></thead>
         <tbody id="account-rows"></tbody>
       </table>
+      <div class="pager" id="pager"></div>
       <div class="empty" id="empty">暂无 GPT 账号，点击右上角开始登录。</div>
     </section>
   </main>
@@ -440,18 +468,111 @@ document.getElementById('sidebar-toggle').addEventListener('click',()=>{appEl.cl
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const short=v=>{v=String(v||'');return v.length>22?v.slice(0,12)+'…'+v.slice(-6):v};
 const fmtTime=v=>v?new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'';
+// ===== 分页 + 过滤 + 勾选(排序沿用后端返回顺序,不改)=====
+let allAccounts=[];            // 当前完整列表(后端顺序)
+let viewAccounts=[];           // 过滤后的列表(分页/渲染都基于它)
+let currentPage=1;             // 1 基页码
+let pageSize=10;               // 每页条数
+let batchRunning=false;        // 批量删除/全局切换进行中,禁用相关按钮避免并发
+const selectedIds=new Set();   // 已勾选账号 id(字符串),仅当前页有效:翻页/改每页条数即清空
+const filters={email:'',tags:'',status:'',dateFrom:'',dateTo:''};
+// 把创建时间归一成本地 yyyy-mm-dd,便于和日期选择器的值直接字符串比较(精确到天)。
+function ymd(v){const d=v?new Date(v):null;if(!d||isNaN(d.getTime()))return '';const p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())}
+function applyFilters(list){
+  const kw=filters.email.trim().toLowerCase();
+  const tag=filters.tags.trim().toLowerCase();
+  return list.filter(a=>{
+    if(kw&&!(String(a.name||'').toLowerCase().includes(kw)||String(a.email||'').toLowerCase().includes(kw)))return false;
+    if(tag&&!String(a.tags||'').toLowerCase().includes(tag))return false;
+    if(filters.status==='ok'&&isInvalid(a))return false;
+    if(filters.status==='bad'&&!isInvalid(a))return false;
+    if(filters.dateFrom||filters.dateTo){
+      const d=ymd(a.created_at);if(!d)return false;
+      if(filters.dateFrom&&d<filters.dateFrom)return false;
+      if(filters.dateTo&&d>filters.dateTo)return false;
+    }
+    return true;
+  });
+}
+function selectedInOrder(){return allAccounts.filter(a=>selectedIds.has(String(a.id))).map(a=>String(a.id))}
+function labelOf(id){const a=allAccounts.find(x=>String(x.id)===String(id));return a?(a.email||a.name||('#'+id)):('#'+id)}
+function currentPageIds(){const start=(currentPage-1)*pageSize;return viewAccounts.slice(start,start+pageSize).map(a=>String(a.id))}
+function updateBatchButtons(){
+  const n=selectedInOrder().length;
+  const del=document.getElementById('batch-delete-btn');
+  if(del){del.textContent='批量删除'+(n?'（'+n+'）':'');del.disabled=batchRunning||!n}
+}
+function rowHtml(item){
+  const sel=selectedIds.has(String(item.id));
+  return '<tr class="row-link'+(item.enabled===false?' off':'')+'" data-href="/stats/tokens?dim=account&id='+item.id+'&name='+encodeURIComponent(item.name||'')+'">'+
+    '<td class="col-sel"><input type="checkbox" class="row-check" data-select-id="'+item.id+'"'+(sel?' checked':'')+'></td>'+
+    '<td>'+esc(item.name||'-')+'</td><td>'+esc(item.email||'-')+'</td>'+tagCell(item)+
+    '<td><span class="account-id" title="'+esc(item.account_id)+'">'+esc(short(item.account_id))+'</span></td>'+
+    '<td><span class="pill plan">'+esc(item.plan_type||'unknown')+'</span></td>'+
+    '<td class="usage">'+usageText(item)+'</td><td>'+tokenText(item)+'</td>'+settingsCells(item)+
+    '<td class="small">'+esc(fmtTime(item.created_at))+'</td>'+enabledCell(item)+
+    '<td class="actions"><div class="act-grid"><a class="detail-btn" href="/openai/accounts/'+item.id+'">详情</a><button class="refresh-btn" data-refresh-id="'+item.id+'" type="button" title="刷新额度与 Token">额度</button><button class="models-btn" data-models-id="'+item.id+'" type="button" title="重新拉取可用模型">模型</button><button class="delete-btn" data-id="'+item.id+'" type="button">删除</button></div></td>'+
+    '</tr>';
+}
 async function loadAccounts(){
   const rsp=await fetch('/api/openai/accounts',{cache:'no-store'});if(!rsp.ok)throw new Error(await rsp.text());
-  const items=await rsp.json();const rows=document.getElementById('account-rows');
-  rows.innerHTML=(items||[]).map(item=>'<tr class="row-link'+(item.enabled===false?' off':'')+'" data-href="/stats/tokens?dim=account&id='+item.id+'&name='+encodeURIComponent(item.name||'')+'"><td>'+esc(item.name||'-')+'</td><td>'+esc(item.email||'-')+'</td>'+tagCell(item)+'<td><span class="account-id" title="'+esc(item.account_id)+'">'+esc(short(item.account_id))+'</span></td><td><span class="pill plan">'+esc(item.plan_type||'unknown')+'</span></td><td class="usage">'+usageText(item)+'</td><td>'+tokenText(item)+'</td>'+settingsCells(item)+'<td class="small">'+esc(fmtTime(item.created_at))+'</td>'+enabledCell(item)+'<td class="actions"><div class="act-grid"><a class="detail-btn" href="/openai/accounts/'+item.id+'">详情</a><button class="refresh-btn" data-refresh-id="'+item.id+'" type="button" title="刷新额度与 Token">额度</button><button class="models-btn" data-models-id="'+item.id+'" type="button" title="重新拉取可用模型">模型</button><button class="delete-btn" data-id="'+item.id+'" type="button">删除</button></div></td></tr>').join('');
-  document.getElementById('empty').style.display=items&&items.length?'none':'block';
-  const list=items||[];
-  const total=list.length;
-  // 失效 = 登录状态失效(需重新登录):refresh_error 非空、额度查询报 token 吊销/401、或 access token 已过期。其余算有效。
-  const bad=list.filter(isInvalid).length;
-  const ok=total-bad;
-  document.getElementById('account-count').innerHTML=total?('有效：<span class="cnt-ok">'+ok+'</span><span class="cnt-sep">·</span>失效：<span class="cnt-bad">'+bad+'</span>'):'';
-  syncMasterToggle(list);
+  allAccounts=(await rsp.json())||[];
+  // 账号可能被删除:清掉已不存在的勾选,避免批量误删
+  const live=new Set(allAccounts.map(a=>String(a.id)));
+  for(const id of Array.from(selectedIds))if(!live.has(id))selectedIds.delete(id);
+  renderPage();
+}
+function renderPage(){
+  viewAccounts=applyFilters(allAccounts);
+  const total=viewAccounts.length;
+  const maxPage=Math.max(1,Math.ceil(total/pageSize));
+  if(currentPage<1)currentPage=1;if(currentPage>maxPage)currentPage=maxPage;
+  const start=(currentPage-1)*pageSize;
+  const pageItems=viewAccounts.slice(start,start+pageSize);
+  document.getElementById('account-rows').innerHTML=pageItems.map(rowHtml).join('');
+  const emptyEl=document.getElementById('empty');
+  emptyEl.style.display=total?'none':'block';
+  if(!total)emptyEl.textContent=allAccounts.length?'没有符合当前过滤条件的账号。':'暂无 GPT 账号，点击右上角开始登录。';
+  renderPager(total,maxPage,start,pageItems.length);
+  updateSelectAll();
+  // 有效/失效计数基于全量数据集,不随过滤变化
+  const bad=allAccounts.filter(isInvalid).length,ok=allAccounts.length-bad;
+  document.getElementById('account-count').innerHTML=allAccounts.length?('有效：<span class="cnt-ok">'+ok+'</span><span class="cnt-sep">·</span>失效：<span class="cnt-bad">'+bad+'</span>'):'';
+  syncMasterToggle(allAccounts);
+  populateGlobalModel();
+  updateBatchButtons();
+}
+function renderPager(total,maxPage,start,pageCount){
+  const p=document.getElementById('pager');if(!p)return;
+  if(!total){p.innerHTML='';return}
+  const from=start+1,to=start+pageCount;
+  p.innerHTML=
+    '<span class="pager-info">共 '+total+' 条，第 '+from+'–'+to+' 条 · 已选 '+selectedInOrder().length+'</span>'+
+    '<span class="pager-nav">'+
+      '<button id="page-first" type="button"'+(currentPage<=1?' disabled':'')+'>« 首页</button>'+
+      '<button id="page-prev" type="button"'+(currentPage<=1?' disabled':'')+'>‹ 上一页</button>'+
+      '<span class="pager-cur">'+currentPage+' / '+maxPage+'</span>'+
+      '<button id="page-next" type="button"'+(currentPage>=maxPage?' disabled':'')+'>下一页 ›</button>'+
+      '<button id="page-last" type="button"'+(currentPage>=maxPage?' disabled':'')+'>末页 »</button>'+
+      '<select id="page-size">'+[10,20,50,100].map(n=>'<option value="'+n+'"'+(n===pageSize?' selected':'')+'>'+n+'/页</option>').join('')+'</select>'+
+    '</span>';
+}
+// 更新本页全选框(勾满=选中、部分=半选)与分页条「已选」计数,不重排行
+function updateSelectAll(){
+  const pageIds=currentPageIds();
+  const selAll=document.getElementById('select-all-page');
+  if(selAll){const c=pageIds.filter(id=>selectedIds.has(id)).length;selAll.checked=pageIds.length>0&&c===pageIds.length;selAll.indeterminate=c>0&&c<pageIds.length}
+  const info=document.querySelector('#pager .pager-info');
+  if(info){const total=viewAccounts.length,start=(currentPage-1)*pageSize,to=Math.min(start+pageSize,total);info.textContent='共 '+total+' 条，第 '+(total?start+1:0)+'–'+to+' 条 · 已选 '+selectedInOrder().length}
+  updateBatchButtons();
+}
+// 全局模型下拉:并集所有账号 picker 里可见的模型(value=model,label=显示名)
+function populateGlobalModel(){
+  const sel=document.getElementById('global-model');if(!sel)return;
+  const seen=new Map();
+  allAccounts.forEach(a=>modelList(a).forEach(m=>{if(m&&m.model&&!seen.has(m.model))seen.set(m.model,m.display_name||m.model)}));
+  sel.innerHTML='<option value="">切换…</option>'+Array.from(seen.entries()).map(([v,l])=>'<option value="'+esc(v)+'">'+esc(l)+'</option>').join('');
+  sel.value='';
 }
 // syncMasterToggle 让顶部总开关跟随当前列表:全开显示「是」、全关显示「否」、
 // 混合显示「部分」。点击时全开就全关,否则一律全开——三态里只有这一种映射不会有歧义。
@@ -746,6 +867,101 @@ document.getElementById('account-rows').addEventListener('change',async event=>{
   const rsp=await fetch('/api/openai/accounts/'+select.dataset.accountId+'/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
   if(!rsp.ok){alert('保存失败：'+await rsp.text());return}
   loadAccounts().catch(()=>{});
+});
+// ===== 分页控件:翻页即清空勾选,避免跨页残留计数 =====
+document.getElementById('pager').addEventListener('click',event=>{
+  const b=event.target.closest('button');if(!b)return;
+  const maxPage=Math.max(1,Math.ceil(viewAccounts.length/pageSize));
+  const before=currentPage;
+  if(b.id==='page-first')currentPage=1;
+  else if(b.id==='page-prev')currentPage=Math.max(1,currentPage-1);
+  else if(b.id==='page-next')currentPage=Math.min(maxPage,currentPage+1);
+  else if(b.id==='page-last')currentPage=maxPage;
+  else return;
+  if(currentPage!==before)selectedIds.clear();
+  renderPage();
+});
+document.getElementById('pager').addEventListener('change',event=>{
+  const sel=event.target.closest('#page-size');if(!sel)return;
+  pageSize=parseInt(sel.value,10)||10;currentPage=1;selectedIds.clear();renderPage();
+});
+// ===== 勾选:行内复选框 + 本页全选 =====
+document.getElementById('account-rows').addEventListener('change',event=>{
+  const cb=event.target.closest('.row-check');if(!cb)return;
+  const id=String(cb.dataset.selectId);
+  if(cb.checked)selectedIds.add(id);else selectedIds.delete(id);
+  updateSelectAll();
+});
+document.getElementById('select-all-page').addEventListener('change',event=>{
+  const on=event.target.checked;
+  for(const id of currentPageIds()){if(on)selectedIds.add(id);else selectedIds.delete(id)}
+  document.querySelectorAll('.row-check').forEach(cb=>{cb.checked=selectedIds.has(String(cb.dataset.selectId))});
+  updateSelectAll();
+});
+// ===== 过滤栏:改动即回到第 1 页重渲染 =====
+function onFilterChange(){
+  filters.email=document.getElementById('filter-email').value;
+  filters.tags=document.getElementById('filter-tags').value;
+  filters.status=document.getElementById('filter-status').value;
+  filters.dateFrom=document.getElementById('filter-date-from').value;
+  filters.dateTo=document.getElementById('filter-date-to').value;
+  currentPage=1;renderPage();
+}
+document.getElementById('filter-email').addEventListener('input',onFilterChange);
+document.getElementById('filter-tags').addEventListener('input',onFilterChange);
+document.getElementById('filter-status').addEventListener('change',onFilterChange);
+document.getElementById('filter-date-from').addEventListener('change',onFilterChange);
+document.getElementById('filter-date-to').addEventListener('change',onFilterChange);
+document.getElementById('filter-clear').addEventListener('click',()=>{
+  filters.email='';filters.tags='';filters.status='';filters.dateFrom='';filters.dateTo='';
+  ['filter-email','filter-tags','filter-status','filter-date-from','filter-date-to'].forEach(id=>{document.getElementById(id).value=''});
+  currentPage=1;renderPage();
+});
+// ===== 批量删除:一次性问是否连带删 OUTLOOK,本次全部按此执行 =====
+document.getElementById('batch-delete-btn').addEventListener('click',async()=>{
+  if(batchRunning)return;
+  const ids=selectedInOrder();if(!ids.length)return;
+  if(!confirm('确认删除勾选的 '+ids.length+' 个 GPT 账号吗？此操作不可撤销。'))return;
+  // 只问这一次:是否同时删除同邮箱的 OUTLOOK 记录,本次批量全部按此回答执行。
+  const alsoOutlook=confirm('是否同时删除这些账号在 OUTLOOK 里同邮箱的邮箱记录（含 token 与 cookie）？\n\n确定 = 一并删除邮箱\n取消 = 只删 GPT 账号，保留邮箱\n\n（只问这一次，本次批量全部按此执行）');
+  const del=document.getElementById('batch-delete-btn');
+  batchRunning=true;updateBatchButtons();del.textContent='删除中…';del.disabled=true;
+  const fails=[];let outlookDeleted=0;
+  for(const id of ids){
+    try{
+      const rsp=await fetch('/api/openai/accounts/'+encodeURIComponent(id)+(alsoOutlook?'?outlook=1':''),{method:'DELETE'});
+      if(rsp.ok){selectedIds.delete(String(id));const r=await rsp.json().catch(()=>({}));if(r.outlook_deleted)outlookDeleted+=r.outlook_deleted}
+      else fails.push(labelOf(id)+'：'+await rsp.text());
+    }catch(err){fails.push(labelOf(id)+'：'+err.message)}
+  }
+  batchRunning=false;
+  await loadAccounts().catch(()=>{});
+  let msg='';
+  if(outlookDeleted)msg+='同时清掉了 '+outlookDeleted+' 条同邮箱的 OUTLOOK 记录。\n';
+  if(fails.length)msg+='\n失败 '+fails.length+' 个：\n'+fails.join('\n');
+  if(msg)alert(msg.trim());
+});
+// ===== 全局模型切换:把所有【已启用】且拥有该模型的账号统一切成所选模型 =====
+document.getElementById('global-model').addEventListener('change',async event=>{
+  const sel=event.target;const model=sel.value;sel.value='';if(!model||batchRunning)return;
+  const enabled=allAccounts.filter(a=>a.enabled!==false);
+  const targets=enabled.filter(a=>modelList(a).some(m=>m.model===model));
+  const skipped=enabled.length-targets.length;
+  let label=model;for(const a of allAccounts){const m=modelList(a).find(x=>x.model===model);if(m){label=m.display_name||m.model;break}}
+  if(!targets.length){alert('没有【已启用】且拥有「'+label+'」的账号可切换。');return}
+  if(!confirm('把 '+targets.length+' 个已启用账号的模型统一切换成「'+label+'」吗？'+(skipped?'\n（另有 '+skipped+' 个已启用账号目录里没有该模型，将跳过）':'')))return;
+  batchRunning=true;updateBatchButtons();
+  const fails=[];
+  for(const a of targets){
+    try{
+      const rsp=await fetch('/api/openai/accounts/'+encodeURIComponent(a.id)+'/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({selected_model:model,selected_reasoning_effort:'',selected_service_tier:''})});
+      if(!rsp.ok)fails.push((a.email||a.name||a.id)+'：'+await rsp.text());
+    }catch(err){fails.push((a.email||a.name||a.id)+'：'+err.message)}
+  }
+  batchRunning=false;
+  await loadAccounts().catch(()=>{});
+  if(fails.length)alert('部分切换失败（'+fails.length+'）：\n'+fails.join('\n'));
+  else alert('已把 '+targets.length+' 个账号的模型切换为「'+label+'」'+(skipped?'，跳过 '+skipped+' 个无此模型的账号。':'。'));
 });
 loadAccounts().catch(err=>alert('加载账号失败：'+err.message));
 </script>
