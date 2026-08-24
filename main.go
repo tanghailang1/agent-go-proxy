@@ -52,6 +52,7 @@ type config struct {
 type proxyServer struct {
 	cfg              config
 	client           *http.Client
+	proxiedClient    *http.Client
 	proxiedTransport http.RoundTripper
 	logs             *logWriter
 	store            *Store
@@ -59,12 +60,16 @@ type proxyServer struct {
 	chains           *chainRouteState
 	accounts         *accountPool
 	openaiLogins     *openAILoginManager
+	grokLogins       *grokLoginManager
+	geminiLogins     *geminiLoginManager
 	outlookLogins    *outlookLoginManager // OUTLOOK 页「登录账号」(拉起 Chrome 手动登录)
 	gptSignups       *gptSignupManager    // OUTLOOK 页「注册 GPT」(CDP 自动化)
 	gptLogins        *gptLoginManager     // OUTLOOK 页「登录 Codex」(CDP 自动化 + HeroSMS 手机验证)
 	herosmsTrack     herosmsTracker       // 买过号码的后台自动取消跟踪器
 	outlookJob       *batchRefreshJob     // OUTLOOK 页「刷新全部 Token」
 	openaiJob        *batchRefreshJob     // OPENAI 页「刷新全部额度」
+	xaiJob           *batchRefreshJob     // XAI 页「刷新全部额度」
+	geminiJob        *batchRefreshJob     // GEMINI 页「刷新全部额度」
 
 	openaiModelsJob *batchRefreshJob // OPENAI 页「拉取全部模型」
 
@@ -79,7 +84,8 @@ type proxyServer struct {
 	outlookAutoRefresh atomic.Bool
 }
 
-// scopedLocalProxyURL 只用于 OPENAI/OUTLOOK 菜单的后端请求,以及 API Key 命中 GPT 账号后的官方直连对话请求。
+// scopedLocalProxyURL 只用于 OPENAI/XAI/GEMINI/OUTLOOK 菜单的后端请求,以及 API Key 命中
+// OPENAI/XAI/GEMINI 账号后的官方直连对话请求。
 // 其它路由/链式代理/HeroSMS 等保持原来的出站策略;Chrome 启动也不会注入代理。
 const scopedLocalProxyURL = "http://127.0.0.1:7899"
 
@@ -110,11 +116,17 @@ type forwardPlan struct {
 	// accountAuth 非空表示走「API Key 直连」:用 OPENAI 菜单里配置的 GPT 账号
 	// 凭证直接打官方 ChatGPT 后端,不经过路由/链式代理。
 	accountAuth *openaiAccountAuth
+	// xaiAccountAuth 非空表示走「API Key 直连」:用 XAI 菜单里配置的 Grok 账号
+	// 凭证直接打 cli-chat-proxy.grok.com。
+	xaiAccountAuth    *xaiAccountAuth
+	geminiAccountAuth *geminiAccountAuth
 	// apiKeyID 是命中的「API Key」页配置 id(account 直连路径),用于 token 明细关联。
 	apiKeyID int64
 	// accountCandidate 是 account 直连路径待尝试的候选账号(负载均衡/容错时逐个尝试)。
 	// 鉴权(刷新+解析 token)延后到真正尝试前再做,避免为用不到的候选浪费刷新。
-	accountCandidate *OpenAIAccount
+	accountCandidate       *OpenAIAccount
+	xaiAccountCandidate    *XAIAccount
+	geminiAccountCandidate *GeminiAccount
 	// directJSON:直连时客户端要非流式响应。上游一律流式,拿到 SSE 后聚合成单个 JSON 返回。
 	directJSON bool
 }
@@ -128,13 +140,35 @@ type openaiAccountAuth struct {
 	AccountDBID int64
 }
 
+type geminiAccountAuth struct {
+	AccessToken string
+	Email       string
+	Label       string
+	AccountDBID int64
+}
+
+type xaiAccountAuth struct {
+	AccessToken string
+	UserID      string
+	Email       string
+	AuthMode    string
+	Label       string
+	AccountDBID int64
+}
+
 // planSource 依据最终命中的转发计划算出 token 明细要记录的来源信息(尽量用 id 关联)。
 func planSource(plan forwardPlan) (sourceType string, routeID, chainID, apiKeyID, accountDBID int64) {
 	switch {
-	case plan.accountAuth != nil:
+	case plan.accountAuth != nil || plan.xaiAccountAuth != nil || plan.geminiAccountAuth != nil:
 		sourceType = "account"
 		apiKeyID = plan.apiKeyID
-		accountDBID = plan.accountAuth.AccountDBID
+		if plan.accountAuth != nil {
+			accountDBID = plan.accountAuth.AccountDBID
+		} else if plan.xaiAccountAuth != nil {
+			accountDBID = plan.xaiAccountAuth.AccountDBID
+		} else {
+			accountDBID = plan.geminiAccountAuth.AccountDBID
+		}
 	case plan.chainID != 0:
 		sourceType = "chain"
 		chainID = plan.chainID
@@ -275,6 +309,7 @@ func main() {
 	logDir := flag.String("log-dir", "log", "directory for date-based JSONL logs")
 	dsn := flag.String("mysql-dsn", envOrDefault("MYSQL_DSN", "root:123456@tcp(127.0.0.1:3306)/agent_go_proxy?parseTime=true&charset=utf8mb4&loc=Asia%2FShanghai"), "MySQL DSN")
 	bridgeLibrary := flag.String("codex-bridge-lib", defaultBridgeLoginBin(), "path to libcodex_bridge dynamic library")
+	grokBridgeLibrary := flag.String("grok-bridge-lib", defaultGrokBridgeBin(), "path to libgrok_bridge dynamic library")
 	flag.Parse()
 
 	target, err := url.Parse(*targetValue)
@@ -303,6 +338,10 @@ func main() {
 	defer recorder.Close()
 	openaiLogins := newOpenAILoginManager(*bridgeLibrary, store, scopedLocalProxyURL)
 	defer openaiLogins.Close()
+	grokLogins := newGrokLoginManager(*grokBridgeLibrary, store, scopedLocalProxyURL)
+	defer grokLogins.Close()
+	geminiLogins := newGeminiLoginManager(store, scopedLocalProxyURL)
+	defer geminiLogins.Close()
 
 	// Bridge(C 库)只能从进程环境变量读代理,ABI 没有按调用传参的入口(status/tokenRefresh/modelsList
 	// 只收 auth)。早期做法是每次 Bridge 调用前把 7899 写进 env、调用后还原,并用全局锁串行化,这会把
@@ -346,6 +385,10 @@ func main() {
 			Transport: transport,
 			Timeout:   0,
 		},
+		proxiedClient: &http.Client{
+			Transport: proxiedTransport,
+			Timeout:   0,
+		},
 		proxiedTransport: proxiedTransport,
 		logs:             lw,
 		store:            store,
@@ -353,9 +396,13 @@ func main() {
 		chains:           newChainRouteState(),
 		accounts:         newAccountPool(),
 		openaiLogins:     openaiLogins,
+		grokLogins:       grokLogins,
+		geminiLogins:     geminiLogins,
 		outlookLogins:    newOutlookLoginManager(store, proxiedTransport),
 		outlookJob:       &batchRefreshJob{},
 		openaiJob:        &batchRefreshJob{},
+		xaiJob:           &batchRefreshJob{},
+		geminiJob:        &batchRefreshJob{},
 
 		openaiModelsJob: &batchRefreshJob{},
 	}
@@ -398,6 +445,8 @@ func main() {
 	router.Get("/herosms", srv.handleHeroSMS)
 	router.Get("/openai", srv.handleOpenAI)
 	router.Get("/openai/accounts/{id}", srv.handleOpenAIAccount)
+	router.Get("/xai", srv.handleXAI)
+	router.Get("/gemini", srv.handleGemini)
 	router.Get("/outlook", srv.handleOutlook)
 	router.Get("/conversations/{id}", srv.handleConversationDetail)
 	router.Get("/favicon.ico", srv.handleFavicon)
@@ -419,6 +468,27 @@ func main() {
 	router.Post("/api/api-keys/{id}/toggle", srv.handleAPIKeyToggle)
 	router.Delete("/api/api-keys/{id}", srv.handleAPIKeyDelete)
 	router.Get("/api/openai/accounts", srv.handleAPIOpenAIAccounts)
+	router.Get("/api/xai/accounts", srv.handleAPIXAIAccounts)
+	router.Post("/api/xai/accounts/{id}/refresh", srv.handleAPIXAIAccountRefresh)
+	router.Post("/api/xai/accounts/refresh-all", srv.handleAPIXAIRefreshAllQuota)
+	router.Get("/api/xai/refresh-all", srv.handleAPIXAIRefreshAllQuotaStatus)
+	router.Post("/api/xai/accounts/{id}/models", srv.handleAPIXAIAccountModels)
+	router.Post("/api/xai/accounts/{id}/available/toggle", srv.handleAPIXAIAccountAvailableToggle)
+	router.Delete("/api/xai/accounts/{id}", srv.handleAPIXAIAccountDelete)
+	router.Post("/api/xai/logins", srv.handleAPIXAILoginStart)
+	router.Get("/api/xai/logins/{id}", srv.handleAPIXAILoginStatus)
+	router.Post("/api/xai/logins/{id}/cancel", srv.handleAPIXAILoginCancel)
+	router.Get("/api/gemini/accounts", srv.handleAPIGeminiAccounts)
+	router.Post("/api/gemini/accounts/{id}/refresh", srv.handleAPIGeminiAccountRefresh)
+	router.Post("/api/gemini/accounts/refresh-all", srv.handleAPIGeminiRefreshAllQuota)
+	router.Get("/api/gemini/refresh-all", srv.handleAPIGeminiRefreshAllQuotaStatus)
+	router.Post("/api/gemini/accounts/{id}/models", srv.handleAPIGeminiAccountModels)
+	router.Post("/api/gemini/accounts/{id}/settings", srv.handleAPIGeminiAccountSettings)
+	router.Post("/api/gemini/accounts/{id}/available/toggle", srv.handleAPIGeminiAccountAvailableToggle)
+	router.Delete("/api/gemini/accounts/{id}", srv.handleAPIGeminiAccountDelete)
+	router.Post("/api/gemini/logins", srv.handleAPIGeminiLoginStart)
+	router.Get("/api/gemini/logins/{id}", srv.handleAPIGeminiLoginStatus)
+	router.Post("/api/gemini/logins/{id}/cancel", srv.handleAPIGeminiLoginCancel)
 	router.Delete("/api/openai/accounts/{id}", srv.handleAPIOpenAIAccountDelete)
 	router.Post("/api/openai/logins", srv.handleAPIOpenAILoginStart)
 	router.Get("/api/openai/logins/{id}", srv.handleAPIOpenAILoginStatus)
@@ -510,7 +580,7 @@ func main() {
 		fmt.Printf("log dir: %s\n", *logDir)
 		fmt.Printf("dashboard: http://%s/\n", *listenAddr)
 		fmt.Printf("codex bridge library: %s\n", *bridgeLibrary)
-		fmt.Printf("scoped OPENAI/OUTLOOK proxy: %s\n", scopedLocalProxyURL)
+		fmt.Printf("scoped OPENAI/XAI/GEMINI/OUTLOOK proxy: %s\n", scopedLocalProxyURL)
 		fmt.Printf("for Codex CLI: CODEX_HOME=/path/to/codex_home NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost codex\n")
 		errCh <- httpServer.ListenAndServe()
 	}()
@@ -657,9 +727,82 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				acquiredAccountID = plan.accountCandidate.ID
 			}
 		}
+		if accountMode && plan.xaiAccountCandidate != nil {
+			xaiPID := xaiPoolAccountID(plan.xaiAccountCandidate.ID)
+			if acquiredAccountID != 0 && acquiredAccountID != xaiPID {
+				p.accounts.Release(acquiredAccountID)
+				acquiredAccountID = 0
+			}
+			xaiAccount := *plan.xaiAccountCandidate
+			if refreshed, err := p.grokLogins.EnsureFreshAuth(r.Context(), xaiAccount); err != nil {
+				log.Printf("refresh xai account %d: %v", xaiAccount.ID, err)
+				lastErr = err
+				p.accounts.MarkFailure(meta.SessionID, plan.effectiveModel, xaiPID, 0)
+				if i == len(plans)-1 {
+					p.finishLocalError(w, r, start, &plan, provider, http.StatusServiceUnavailable, err.Error(), recordedReqBody, effectiveModel, !isProbe)
+					return
+				}
+				continue
+			} else {
+				xaiAccount = refreshed
+			}
+			resolved, resolveErr := newXAIAccountAuth(xaiAccount)
+			if resolveErr != nil {
+				lastErr = resolveErr
+				if i == len(plans)-1 {
+					p.finishLocalError(w, r, start, &plan, provider, http.StatusServiceUnavailable, resolveErr.Error(), recordedReqBody, effectiveModel, !isProbe)
+					return
+				}
+				fmt.Printf("!! xai account auth failed id=%d next id=%d err=%v\n", plan.xaiAccountCandidate.ID, accountNextID(plans, i), resolveErr)
+				continue
+			}
+			plan.xaiAccountAuth = resolved
+			if acquiredAccountID == 0 {
+				p.accounts.Acquire(xaiPID)
+				acquiredAccountID = xaiPID
+			}
+		}
+		if accountMode && plan.geminiAccountCandidate != nil {
+			geminiPID := geminiPoolAccountID(plan.geminiAccountCandidate.ID)
+			if acquiredAccountID != 0 && acquiredAccountID != geminiPID {
+				p.accounts.Release(acquiredAccountID)
+				acquiredAccountID = 0
+			}
+			geminiAccount := *plan.geminiAccountCandidate
+			if refreshed, err := p.geminiLogins.EnsureFreshAuth(r.Context(), geminiAccount); err != nil {
+				log.Printf("refresh gemini account %d: %v", geminiAccount.ID, err)
+				lastErr = err
+				p.accounts.MarkFailure(meta.SessionID, plan.effectiveModel, geminiPID, 0)
+				if i == len(plans)-1 {
+					p.finishLocalError(w, r, start, &plan, provider, http.StatusServiceUnavailable, err.Error(), recordedReqBody, effectiveModel, !isProbe)
+					return
+				}
+				continue
+			} else {
+				geminiAccount = refreshed
+			}
+			resolved, resolveErr := newGeminiAccountAuth(geminiAccount)
+			if resolveErr != nil {
+				lastErr = resolveErr
+				if i == len(plans)-1 {
+					p.finishLocalError(w, r, start, &plan, provider, http.StatusServiceUnavailable, resolveErr.Error(), recordedReqBody, effectiveModel, !isProbe)
+					return
+				}
+				continue
+			}
+			plan.geminiAccountAuth = resolved
+			if acquiredAccountID == 0 {
+				p.accounts.Acquire(geminiPID)
+				acquiredAccountID = geminiPID
+			}
+		}
 		accountNote := ""
 		if plan.accountAuth != nil {
 			accountNote = " account=" + plan.accountAuth.Label
+		} else if plan.xaiAccountAuth != nil {
+			accountNote = " xai_account=" + plan.xaiAccountAuth.Label
+		} else if plan.geminiAccountAuth != nil {
+			accountNote = " gemini_account=" + plan.geminiAccountAuth.Label
 		}
 		fmt.Printf("-> [%s] %s %s upstream=%s adapt=%s%s\n", provider, r.Method, r.URL.RequestURI(), plan.upstreamURL, fallback(plan.adaptTarget, "none"), accountNote)
 		resp, err = p.doUpstream(r, plan)
@@ -691,6 +834,44 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				fmt.Printf("== upstream 401, refreshed credentials and retried, status=%d\n", resp.StatusCode)
 			}
 		}
+		if plan.xaiAccountAuth != nil && resp.StatusCode == http.StatusUnauthorized {
+			if refreshed, ferr := p.grokLogins.ForceRefreshAccount(r.Context(), plan.xaiAccountAuth.AccountDBID); ferr == nil {
+				if resolved, rerr := newXAIAccountAuth(refreshed); rerr == nil {
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+					plan.xaiAccountAuth = resolved
+					resp, err = p.doUpstream(r, plan)
+					if err != nil {
+						lastErr = err
+						p.finishLocalError(w, r, start, &plan, provider, http.StatusBadGateway, err.Error(), recordedReqBody, effectiveModel, !isProbe)
+						return
+					}
+					plans[i] = plan
+					fmt.Printf("== xai upstream 401, refreshed credentials and retried, status=%d\n", resp.StatusCode)
+				}
+			} else {
+				log.Printf("xai upstream returned 401 and refresh failed for account %d: %v", plan.xaiAccountAuth.AccountDBID, ferr)
+			}
+		}
+		if plan.geminiAccountAuth != nil && resp.StatusCode == http.StatusUnauthorized {
+			if refreshed, ferr := p.geminiLogins.ForceRefreshAccount(r.Context(), plan.geminiAccountAuth.AccountDBID); ferr == nil {
+				if resolved, rerr := newGeminiAccountAuth(refreshed); rerr == nil {
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+					plan.geminiAccountAuth = resolved
+					resp, err = p.doUpstream(r, plan)
+					if err != nil {
+						lastErr = err
+						p.finishLocalError(w, r, start, &plan, provider, http.StatusBadGateway, err.Error(), recordedReqBody, effectiveModel, !isProbe)
+						return
+					}
+					plans[i] = plan
+					fmt.Printf("== gemini upstream 401, refreshed credentials and retried, status=%d\n", resp.StatusCode)
+				}
+			} else {
+				log.Printf("gemini upstream returned 401 and refresh failed for account %d: %v", plan.geminiAccountAuth.AccountDBID, ferr)
+			}
+		}
 		// 上游说限流/额度用尽时,顺手异步补刷一次这个账号的额度。额度数据平时只有
 		// 页面上手动点才更新,靠这一下它才能自己变成「已用满」,进而被调度沉底、
 		// 不再被反复选中。同一账号 60 秒内只刷一次,防止并发 429 把它刷爆。
@@ -701,6 +882,22 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						log.Printf("429 后补刷账号 %d 额度失败: %v", accountID, err)
 					}
 				}()
+			}
+		}
+		if accountMode && resp.StatusCode == http.StatusTooManyRequests && plan.xaiAccountCandidate != nil {
+			accountID := plan.xaiAccountCandidate.ID
+			if err := p.store.SetXAIAccountAvailable(context.Background(), accountID, false); err != nil {
+				log.Printf("429 后标记 XAI 账号 %d 不可用失败: %v", accountID, err)
+			} else {
+				log.Printf("429 后标记 XAI 账号 %d 不可用", accountID)
+			}
+		}
+		if accountMode && resp.StatusCode == http.StatusTooManyRequests && plan.geminiAccountCandidate != nil {
+			accountID := plan.geminiAccountCandidate.ID
+			if err := p.store.SetGeminiAccountAvailable(context.Background(), accountID, false); err != nil {
+				log.Printf("429 后标记 Gemini 账号 %d 不可用失败: %v", accountID, err)
+			} else {
+				log.Printf("429 后标记 Gemini 账号 %d 不可用", accountID)
 			}
 		}
 		// 账号直连:上游可能用 HTTP 200 的 SSE 流内 response.failed 返回失败(如
@@ -725,7 +922,7 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				fmt.Printf("!! account stream failed id=%d msg=%q (无更多候选,原样回传客户端)\n", plan.accountCandidate.ID, failMsg)
 			}
 		}
-		if failoverMode && resp.StatusCode >= 400 {
+		if shouldFailoverStatus(chainMode, accountMode, plan, resp) {
 			p.markAttemptFailure(chainMode, accountMode, plan, meta.SessionID, accountFailureCooldown(resp))
 			if i < len(plans)-1 {
 				rawFail, _ := io.ReadAll(resp.Body)
@@ -781,6 +978,12 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if accountMode && plan.accountAuth != nil && !streamFailed {
 				p.accounts.MarkSuccess(meta.SessionID, plan.effectiveModel, plan.accountAuth.AccountDBID)
 			}
+			if accountMode && plan.xaiAccountAuth != nil && !streamFailed {
+				p.accounts.MarkSuccess(meta.SessionID, plan.effectiveModel, xaiPoolAccountID(plan.xaiAccountAuth.AccountDBID))
+			}
+			if accountMode && plan.geminiAccountAuth != nil && !streamFailed {
+				p.accounts.MarkSuccess(meta.SessionID, plan.effectiveModel, geminiPoolAccountID(plan.geminiAccountAuth.AccountDBID))
+			}
 		}
 		break
 	}
@@ -796,6 +999,13 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	var traceHandle *traceHandle
 	if !isProbe {
+		traceProvider := provider
+		if plan.xaiAccountAuth != nil {
+			traceProvider = providerXAI
+		}
+		if plan.geminiAccountAuth != nil {
+			traceProvider = providerGemini
+		}
 		p.logs.Write(logEntry{
 			Timestamp:   time.Now().Format(time.RFC3339Nano),
 			Phase:       "start",
@@ -809,7 +1019,7 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 
 		traceHandle = p.recorder.Start(TraceStartRecord{
-			Provider:     provider,
+			Provider:     traceProvider,
 			Method:       r.Method,
 			Path:         r.URL.RequestURI(),
 			UpstreamURL:  plan.upstreamURL,
@@ -823,7 +1033,30 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var decodedRespBody string
 	var copyErr error
 	var responseBytes int
-	if plan.adaptTarget != "" && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if plan.adaptTarget == "gemini_responses" && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		// Gemini/Antigravity 适配路径:上游是 Gemini SSE,转换回 OpenAI Responses SSE/JSON。
+		rawUp, err := io.ReadAll(resp.Body)
+		geminiDecoded := decodeResponseBody(rawUp, resp.Header.Get("Content-Encoding"))
+		native := convertGeminiSSEToResponses(geminiDecoded, effectiveModel, plan.adaptState, clientStream)
+		if clientStream {
+			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+		} else {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, writeErr := io.WriteString(w, native)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		if err != nil {
+			copyErr = err
+		} else {
+			copyErr = writeErr
+		}
+		decodedRespBody = native
+		responseBytes = len(native)
+	} else if plan.adaptTarget != "" && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		// 适配路径:读完上游 chat 响应,转换回原生协议(SSE/JSON)后一次性回写。
 		native := preparedNative
 		readErr := preparedReadErr
@@ -910,8 +1143,15 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sourceType, srcRouteID, srcChainID, srcAPIKeyID, srcAccountDBID := planSource(plan)
+	recordProvider := provider
+	if plan.xaiAccountAuth != nil {
+		recordProvider = providerXAI
+	}
+	if plan.geminiAccountAuth != nil {
+		recordProvider = providerGemini
+	}
 	finishRecord := TraceFinishRecord{
-		Provider:      provider,
+		Provider:      recordProvider,
 		Probe:         isProbe,
 		Status:        resp.StatusCode,
 		DurationMS:    time.Since(start).Milliseconds(),
@@ -940,7 +1180,7 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *proxyServer) forwardPlans(ctx context.Context, routeStyle string, upstreamTarget *url.URL, r *http.Request, reqProtocol string, reqBody []byte, logModel, sessionID string) (plans []forwardPlan, chainMode bool, accountMode bool, err error) {
 	// 最高优先级:请求头里的 key 命中「API Key」页配置 → 换成 GPT 账号凭证直连官方上游,
 	// 按负载均衡在候选账号里逐个尝试,不走链式代理/路由。没命中则继续下面的老逻辑。
-	accountPlans, ok, authErr := p.accountPlansForRequest(ctx, r, routeStyle, logModel, sessionID, upstreamTarget, reqBody)
+	accountPlans, ok, authErr := p.accountPlansForRequest(ctx, r, routeStyle, logModel, sessionID, upstreamTarget, reqProtocol, reqBody)
 	if authErr != nil {
 		return nil, false, false, authErr
 	}
@@ -985,7 +1225,7 @@ func (p *proxyServer) forwardPlans(ctx context.Context, routeStyle string, upstr
 // accountPlansForRequest 构造「API Key 直连」路径的候选计划集:命中 api_keys 且模型有匹配账号时,
 // 按 accountPool 的会话粘性 + 最少连接排序返回全部候选账号(逐个作为一个 plan),供上层做负载均衡与容错。
 // 每个 plan 只带候选账号,鉴权(刷新+解析 token)延后到真正尝试前再做。
-func (p *proxyServer) accountPlansForRequest(ctx context.Context, r *http.Request, routeStyle, model, sessionID string, upstreamTarget *url.URL, reqBody []byte) ([]forwardPlan, bool, error) {
+func (p *proxyServer) accountPlansForRequest(ctx context.Context, r *http.Request, routeStyle, model, sessionID string, upstreamTarget *url.URL, reqProtocol string, reqBody []byte) ([]forwardPlan, bool, error) {
 	if routeStyle != "openai" {
 		return nil, false, nil
 	}
@@ -993,13 +1233,19 @@ func (p *proxyServer) accountPlansForRequest(ctx context.Context, r *http.Reques
 	if key == "" {
 		return nil, false, nil
 	}
-	apiKeyID, matched, err := p.store.MatchAPIKeyID(ctx, key)
+	apiKeyConfig, matched, err := p.store.MatchAPIKey(ctx, key)
 	if err != nil {
 		log.Printf("match api key: %v", err)
 		return nil, false, nil
 	}
 	if !matched {
 		return nil, false, nil
+	}
+	if apiKeyConfig.Provider == "xai" {
+		return p.xaiAccountPlansForRequest(ctx, r, routeStyle, model, sessionID, reqProtocol, reqBody, apiKeyConfig.ID)
+	}
+	if apiKeyConfig.Provider == "gemini" {
+		return p.geminiAccountPlansForRequest(ctx, r, routeStyle, model, sessionID, reqProtocol, reqBody, apiKeyConfig.ID)
 	}
 	model = strings.TrimSpace(model)
 	if model == "" {
@@ -1039,9 +1285,75 @@ func (p *proxyServer) accountPlansForRequest(ctx context.Context, r *http.Reques
 			upstreamHost:     upstreamTarget.Host,
 			forwardBody:      forwardBody,
 			effectiveModel:   model,
-			apiKeyID:         apiKeyID,
+			apiKeyID:         apiKeyConfig.ID,
 			accountCandidate: &account,
 			directJSON:       directJSON,
+		})
+	}
+	return plans, true, nil
+}
+
+func (p *proxyServer) geminiAccountPlansForRequest(ctx context.Context, r *http.Request, routeStyle, model, sessionID, reqProtocol string, reqBody []byte, apiKeyID int64) ([]forwardPlan, bool, error) {
+	if routeStyle != "openai" {
+		return nil, false, nil
+	}
+	if reqProtocol != "responses" {
+		return nil, false, newLocalError(http.StatusBadRequest, "Gemini/Antigravity 直连暂只支持 /v1/responses，当前请求协议是 %s", fallback(reqProtocol, "unknown"))
+	}
+	accounts, err := p.store.EnabledGeminiAccountsForProxy(ctx)
+	if err != nil {
+		log.Printf("load gemini accounts: %v", err)
+		return nil, false, newLocalError(http.StatusServiceUnavailable, "查询 Gemini 账号失败: %v", err)
+	}
+	if len(accounts) == 0 {
+		return nil, false, newLocalError(http.StatusBadRequest, "没有可用的 Gemini 账号，请先在 GEMINI 页面登录账号或手动把账号「可用」切为是")
+	}
+	ordered := p.accounts.OrderedGeminiAccounts(sessionID, model, accounts)
+	plans := make([]forwardPlan, 0, len(ordered))
+	for i := range ordered {
+		account := ordered[i]
+		reqModel := model
+		if strings.TrimSpace(account.SelectedModel) != "" {
+			reqModel = account.SelectedModel
+		}
+		prepared := prepareGeminiProxyBody(reqProtocol, reqBody, reqModel)
+		plans = append(plans, forwardPlan{upstreamURL: "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse", upstreamHost: "daily-cloudcode-pa.googleapis.com", forwardBody: prepared.Body, effectiveModel: prepared.Model, apiKeyID: apiKeyID, geminiAccountCandidate: &account, adaptTarget: "gemini_responses", adaptState: prepared.State, directJSON: !clientWantsSSE(reqBody)})
+	}
+	return plans, true, nil
+}
+
+func (p *proxyServer) xaiAccountPlansForRequest(ctx context.Context, r *http.Request, routeStyle, model, sessionID, reqProtocol string, reqBody []byte, apiKeyID int64) ([]forwardPlan, bool, error) {
+	if routeStyle != "openai" {
+		return nil, false, nil
+	}
+	if reqProtocol != "responses" && reqProtocol != "chat_completions" {
+		return nil, false, newLocalError(http.StatusBadRequest, "XAI/Grok 直连暂只支持 /v1/responses 和 /v1/chat/completions，当前请求协议是 %s", fallback(reqProtocol, "unknown"))
+	}
+	accounts, err := p.store.EnabledXAIAccountsForProxy(ctx)
+	if err != nil {
+		log.Printf("load xai accounts: %v", err)
+		return nil, false, newLocalError(http.StatusServiceUnavailable, "查询 XAI 账号失败: %v", err)
+	}
+	if len(accounts) == 0 {
+		return nil, false, newLocalError(http.StatusBadRequest, "没有可用的 XAI/Grok 账号，请先在 XAI 页面登录账号或手动把账号「可用」切为是")
+	}
+	base, err := url.Parse(p.grokLogins.grokProxyBaseURL())
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return nil, false, newLocalError(http.StatusServiceUnavailable, "Grok proxy base URL 无效")
+	}
+	ordered := p.accounts.OrderedXAIAccounts(sessionID, model, accounts)
+	plans := make([]forwardPlan, 0, len(ordered))
+	for i := range ordered {
+		account := ordered[i]
+		forwardBody, effectiveModel := prepareGrokProxyBody(reqProtocol, reqBody, model, account)
+		plans = append(plans, forwardPlan{
+			upstreamURL:         buildUpstreamURL(base, r.URL),
+			upstreamHost:        base.Host,
+			forwardBody:         forwardBody,
+			effectiveModel:      effectiveModel,
+			apiKeyID:            apiKeyID,
+			xaiAccountCandidate: &account,
+			directJSON:          false,
 		})
 	}
 	return plans, true, nil
@@ -1116,7 +1428,17 @@ func (p *proxyServer) doUpstream(r *http.Request, plan forwardPlan) (*http.Respo
 		if plan.accountAuth != nil {
 			applyAccountAuth(upstreamReq.Header, *plan.accountAuth)
 		}
-		resp, err = p.client.Do(upstreamReq)
+		if plan.xaiAccountAuth != nil {
+			applyXAIAccountAuth(upstreamReq.Header, *plan.xaiAccountAuth)
+		}
+		if plan.geminiAccountAuth != nil {
+			applyGeminiAccountAuth(upstreamReq.Header, *plan.geminiAccountAuth)
+		}
+		client := p.client
+		if plan.accountAuth != nil || plan.xaiAccountAuth != nil || plan.geminiAccountAuth != nil {
+			client = p.proxiedClient
+		}
+		resp, err = client.Do(upstreamReq)
 		if err == nil {
 			return resp, nil
 		}
@@ -1230,6 +1552,27 @@ func (p *proxyServer) markAttemptFailure(chainMode, accountMode bool, plan forwa
 	if accountMode && plan.accountCandidate != nil {
 		p.accounts.MarkFailure(sessionID, plan.effectiveModel, plan.accountCandidate.ID, cooldown)
 	}
+	if accountMode && plan.xaiAccountCandidate != nil {
+		p.accounts.MarkFailure(sessionID, plan.effectiveModel, xaiPoolAccountID(plan.xaiAccountCandidate.ID), cooldown)
+	}
+	if accountMode && plan.geminiAccountCandidate != nil {
+		p.accounts.MarkFailure(sessionID, plan.effectiveModel, geminiPoolAccountID(plan.geminiAccountCandidate.ID), cooldown)
+	}
+}
+
+func shouldFailoverStatus(chainMode, accountMode bool, plan forwardPlan, resp *http.Response) bool {
+	if resp == nil || resp.StatusCode < 400 {
+		return false
+	}
+	if chainMode {
+		return true
+	}
+	if accountMode && (plan.xaiAccountCandidate != nil || plan.geminiAccountCandidate != nil) {
+		// XAI/Grok/Gemini 多账号只把 429 当作账号可用性问题并切换；协议/请求体错误
+		// 换账号也不会好，直接回给客户端，避免把所有账号误标不可用。
+		return resp.StatusCode == http.StatusTooManyRequests
+	}
+	return accountMode
 }
 
 // accountFailureCooldown 按上游响应决定这个账号该冷却多久。
@@ -1383,10 +1726,19 @@ func sseFailureMessage(data json.RawMessage) string {
 
 // accountNextID 返回下一个待尝试候选账号的 id,仅用于日志。
 func accountNextID(plans []forwardPlan, idx int) int64 {
-	if idx+1 >= len(plans) || plans[idx+1].accountCandidate == nil {
+	if idx+1 >= len(plans) {
 		return 0
 	}
-	return plans[idx+1].accountCandidate.ID
+	if plans[idx+1].accountCandidate != nil {
+		return plans[idx+1].accountCandidate.ID
+	}
+	if plans[idx+1].xaiAccountCandidate != nil {
+		return plans[idx+1].xaiAccountCandidate.ID
+	}
+	if plans[idx+1].geminiAccountCandidate != nil {
+		return plans[idx+1].geminiAccountCandidate.ID
+	}
+	return 0
 }
 
 func chainPlanLabel(plans []forwardPlan, idx int) string {
@@ -1635,6 +1987,194 @@ func (p *proxyServer) prepareCodexBackendBody(body []byte) []byte {
 	return out
 }
 
+func prepareGrokProxyBody(reqProtocol string, body []byte, requestedModel string, account XAIAccount) ([]byte, string) {
+	model := chooseGrokModel(requestedModel, account)
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(body, &obj); err != nil {
+		return body, model
+	}
+	if model != "" {
+		encoded, _ := json.Marshal(model)
+		obj["model"] = encoded
+	}
+	if reqProtocol == "responses" {
+		// Codex CLI 会带一些 OpenAI/Codex 私有字段。Grok 的 Responses endpoint 是 OpenAI
+		// Responses 风格,但不理解 Codex 内部扩展;直连前剥掉最容易触发 400 的字段。
+		delete(obj, "client_metadata")
+		delete(obj, "stream_options")
+		if filtered, ok := filterGrokResponseInclude(obj["include"]); ok {
+			if len(filtered) == 0 {
+				delete(obj, "include")
+			} else {
+				obj["include"] = filtered
+			}
+		}
+		if filtered, ok := filterGrokResponseInput(obj["input"]); ok {
+			obj["input"] = filtered
+		}
+		if filtered, ok := filterGrokResponseTools(obj["tools"]); ok {
+			obj["tools"] = filtered
+		}
+		// 不强制覆盖 stream/store:Codex 自己通常已经是 stream=true/store=false;普通 SDK
+		// 调用 XAI 时也允许按自己的 stream 选择走 Grok 的原生 Responses。
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return body, model
+	}
+	return out, model
+}
+
+func filterGrokResponseInclude(raw json.RawMessage) (json.RawMessage, bool) {
+	if len(raw) == 0 {
+		return raw, false
+	}
+	var includes []string
+	if err := json.Unmarshal(raw, &includes); err != nil {
+		return raw, false
+	}
+	filtered := includes[:0]
+	changed := false
+	for _, include := range includes {
+		if include == "reasoning.encrypted_content" {
+			changed = true
+			continue
+		}
+		filtered = append(filtered, include)
+	}
+	if !changed {
+		return raw, false
+	}
+	out, err := json.Marshal(filtered)
+	if err != nil {
+		return raw, false
+	}
+	return out, true
+}
+
+func filterGrokResponseInput(raw json.RawMessage) (json.RawMessage, bool) {
+	if len(raw) == 0 {
+		return raw, false
+	}
+	var items []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return raw, false
+	}
+	filtered := make([]map[string]json.RawMessage, 0, len(items))
+	changed := false
+	for _, item := range items {
+		var typ string
+		_ = json.Unmarshal(item["type"], &typ)
+		if _, hasEncrypted := item["encrypted_content"]; hasEncrypted {
+			delete(item, "encrypted_content")
+			changed = true
+		}
+		// Grok 会把自己上一轮返回的 reasoning.encrypted_content 当成
+		// OpenAI/Codex compaction blob 解码,第二轮请求直接 400:
+		// "Could not decode the compaction blob"。直连 Grok 时不回放这种
+		// 私有 reasoning item;保留普通 assistant/user/tool 消息即可。
+		if typ == "reasoning" {
+			changed = true
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	if !changed {
+		return raw, false
+	}
+	out, err := json.Marshal(filtered)
+	if err != nil {
+		return raw, false
+	}
+	return out, true
+}
+
+var grokResponseToolTypes = map[string]bool{
+	"function":           true,
+	"web_search":         true,
+	"x_search":           true,
+	"image_generation":   true,
+	"collections_search": true,
+	"file_search":        true,
+	"code_execution":     true,
+	"code_interpreter":   true,
+	"mcp":                true,
+	"shell":              true,
+}
+
+func filterGrokResponseTools(raw json.RawMessage) (json.RawMessage, bool) {
+	if len(raw) == 0 {
+		return raw, false
+	}
+	var tools []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &tools); err != nil {
+		return raw, false
+	}
+	filtered := make([]map[string]json.RawMessage, 0, len(tools))
+	changed := false
+	for _, tool := range tools {
+		var typ string
+		_ = json.Unmarshal(tool["type"], &typ)
+		if grokResponseToolTypes[typ] {
+			filtered = append(filtered, tool)
+			continue
+		}
+		changed = true
+	}
+	if !changed {
+		return raw, false
+	}
+	out, err := json.Marshal(filtered)
+	if err != nil {
+		return raw, false
+	}
+	return out, true
+}
+
+func chooseGrokModel(requested string, account XAIAccount) string {
+	requested = strings.TrimSpace(requested)
+	if strings.HasPrefix(strings.ToLower(requested), "grok") {
+		return requested
+	}
+	if model := firstXAIModelID(account.Models); model != "" {
+		return model
+	}
+	return "grok-4.6"
+}
+
+func firstXAIModelID(models any) string {
+	var root any = models
+	if root == nil {
+		return ""
+	}
+	obj, _ := root.(map[string]any)
+	var arr []any
+	if obj != nil {
+		if data, ok := obj["data"].([]any); ok {
+			arr = data
+		} else if data, ok := obj["models"].([]any); ok {
+			arr = data
+		}
+	} else if data, ok := root.([]any); ok {
+		arr = data
+	}
+	for _, item := range arr {
+		switch v := item.(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		case map[string]any:
+			for _, key := range []string{"id", "model", "name"} {
+				if s, ok := v[key].(string); ok && strings.TrimSpace(s) != "" {
+					return strings.TrimSpace(s)
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // clientWantsSSE 判断客户端是否期望 SSE 流式响应。
 // 与 clientWantsStream 不同:这里「缺省」视为非流式——原生 OpenAI SDK 的非流式调用会
 // 省略 stream 字段(期待一次性 JSON),只有显式 stream:true 才当作要流。
@@ -1805,6 +2345,54 @@ func applyAccountAuth(h http.Header, auth openaiAccountAuth) {
 	}
 }
 
+func newXAIAccountAuth(account XAIAccount) (*xaiAccountAuth, error) {
+	parsed, err := parseGrokStoredAuth(account.AuthJSON)
+	if err != nil {
+		return nil, err
+	}
+	auth := &xaiAccountAuth{
+		AccessToken: parsed.Auth.Key,
+		UserID:      fallback(parsed.Auth.UserID, account.AccountID),
+		Email:       fallback(parsed.Auth.Email, account.Email),
+		AuthMode:    fallback(parsed.Auth.AuthMode, account.AuthMode),
+		Label:       fallback(account.Name, fallback(account.Email, account.AccountID)),
+		AccountDBID: account.ID,
+	}
+	if strings.TrimSpace(auth.AccessToken) == "" {
+		return nil, errors.New("XAI 账号鉴权信息里没有 auth.key")
+	}
+	return auth, nil
+}
+
+func applyXAIAccountAuth(h http.Header, auth xaiAccountAuth) {
+	h.Del("Authorization")
+	h.Del("X-Api-Key")
+	h.Del("Chatgpt-Account-Id")
+	h.Del("OpenAI-Organization")
+	h.Del("OpenAI-Project")
+	for name := range h {
+		lower := strings.ToLower(name)
+		if strings.HasPrefix(lower, "x-codex-") || strings.HasPrefix(lower, "openai-") {
+			h.Del(name)
+		}
+	}
+	h.Set("Authorization", "Bearer "+auth.AccessToken)
+	if auth.AuthMode != "api_key" {
+		h.Set("X-XAI-Token-Auth", "xai-grok-cli")
+	}
+	if auth.UserID != "" {
+		h.Set("x-userid", auth.UserID)
+	}
+	if auth.Email != "" {
+		h.Set("x-email", auth.Email)
+	}
+	h.Set("x-grok-client-version", "1.0.8")
+	h.Set("x-grok-client-mode", "cli")
+	if h.Get("Accept") == "" {
+		h.Set("Accept", "text/event-stream")
+	}
+}
+
 // detectProvider 区分进来的是 Claude(Anthropic)还是 Codex(OpenAI)请求。
 // 以路径为主、请求头为辅，默认回落到 Codex 以兼容历史行为。
 func detectProvider(r *http.Request) string {
@@ -1889,4 +2477,37 @@ func withoutProxyEnv(env []string) []string {
 		out = append(out, kv)
 	}
 	return out
+}
+
+func newGeminiAccountAuth(account GeminiAccount) (*geminiAccountAuth, error) {
+	parsed, err := parseGeminiStoredAuth(account.AuthJSON)
+	if err != nil {
+		return nil, err
+	}
+	auth := &geminiAccountAuth{AccessToken: parsed.Token.AccessToken, Email: account.Email, Label: fallback(account.Name, fallback(account.Email, account.AccountID)), AccountDBID: account.ID}
+	if strings.TrimSpace(auth.AccessToken) == "" {
+		return nil, errors.New("Gemini 账号鉴权信息里没有 access_token")
+	}
+	return auth, nil
+}
+
+func applyGeminiAccountAuth(h http.Header, auth geminiAccountAuth) {
+	h.Del("Authorization")
+	h.Del("X-Api-Key")
+	h.Del("Chatgpt-Account-Id")
+	h.Del("OpenAI-Organization")
+	h.Del("OpenAI-Project")
+	for name := range h {
+		lower := strings.ToLower(name)
+		if strings.HasPrefix(lower, "x-codex-") || strings.HasPrefix(lower, "openai-") {
+			h.Del(name)
+		}
+	}
+	h.Set("Authorization", "Bearer "+auth.AccessToken)
+	h.Set("User-Agent", geminiUserAgent)
+	h.Set("Content-Type", "application/json")
+	h.Set("Accept", "text/event-stream")
+	if auth.Email != "" {
+		h.Set("X-Goog-Authenticated-User-Email", auth.Email)
+	}
 }

@@ -64,6 +64,8 @@ const herosmsHTML = `
       <a class="nav-item" href="/routes">路由</a>
       <a class="nav-item" href="/chains">链式代理</a>
       <a class="nav-item" href="/openai">OPENAI</a>
+      <a class="nav-item" href="/xai">XAI</a>
+      <a class="nav-item" href="/gemini">GEMINI</a>
       <a class="nav-item" href="/outlook">OUTLOOK</a>
       <a class="nav-item" href="/api-keys">API Key</a>
       <a class="nav-item active" href="/herosms">HeroSMS</a>

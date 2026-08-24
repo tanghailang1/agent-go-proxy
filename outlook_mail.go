@@ -431,14 +431,16 @@ func (p *proxyServer) handleAPIOutlookMailMessage(w http.ResponseWriter, r *http
 }
 
 // outlookCodePatterns 按优先级从上到下尝试;命中即返回,不再试后面的。
-// 覆盖微软安全码(Security code: 190871 / 安全代码)与 ChatGPT 临时验证码(验证码...801745),
-// 最后用「独立 6 位数字」兜底。捕获组 1 就是验证码。
+// 覆盖微软安全码(Security code: 190871 / 安全代码)、ChatGPT 临时验证码(验证码...801745)
+// 与 XAI/SpaceXAI 的 032-288 这类分段码,最后用「独立 6 位数字」兜底。捕获组 1 就是验证码。
+// 分段码返回时会归一化为纯数字,例如 032-288 -> 032288。
 var outlookCodePatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)security\s*code\s*[:：]?\s*([0-9]{4,8})`),
-	regexp.MustCompile(`安全代码\s*[:：]?\s*([0-9]{4,8})`),
-	regexp.MustCompile(`验证码[^0-9]{0,16}([0-9]{4,8})`),
-	regexp.MustCompile(`(?i)(?:verification|temporary|one[- ]?time|login|access)\s*code[^0-9]{0,16}([0-9]{4,8})`),
-	regexp.MustCompile(`(?i)\bcode\s*[:：]?\s*([0-9]{4,8})`),
+	regexp.MustCompile(`(?i)security\s*code\s*[:：]?\s*([0-9]{4,8}|[0-9]{3}\s*[-–—]\s*[0-9]{3})`),
+	regexp.MustCompile(`安全代码\s*[:：]?\s*([0-9]{4,8}|[0-9]{3}\s*[-–—]\s*[0-9]{3})`),
+	regexp.MustCompile(`验证码[^0-9]{0,16}([0-9]{4,8}|[0-9]{3}\s*[-–—]\s*[0-9]{3})`),
+	regexp.MustCompile(`(?i)(?:verification|temporary|one[- ]?time|login|access|confirmation)\s*code[^0-9]{0,16}([0-9]{4,8}|[0-9]{3}\s*[-–—]\s*[0-9]{3})`),
+	regexp.MustCompile(`(?i)\bcode\s*[:：]?\s*([0-9]{4,8}|[0-9]{3}\s*[-–—]\s*[0-9]{3})`),
+	regexp.MustCompile(`(?:^|[^0-9])([0-9]{3}\s*[-–—]\s*[0-9]{3})(?:[^0-9]|$)`),
 	regexp.MustCompile(`(?:^|[^0-9])([0-9]{6})(?:[^0-9]|$)`),
 }
 
@@ -446,19 +448,33 @@ var outlookCodePatterns = []*regexp.Regexp{
 func extractVerificationCode(text string) string {
 	for _, re := range outlookCodePatterns {
 		if m := re.FindStringSubmatch(text); len(m) > 1 {
-			return m[1]
+			return normalizeVerificationCode(m[1])
 		}
 	}
 	return ""
 }
 
-// handleAPIOutlookMailCode 入参邮箱,查该账号最新一封邮件,按顺序解析验证码后返回。
+func normalizeVerificationCode(code string) string {
+	code = strings.TrimSpace(code)
+	code = regexp.MustCompile(`\s*[-–—]\s*`).ReplaceAllString(code, "")
+	code = strings.Join(strings.Fields(code), "")
+	return code
+}
+
+// handleAPIOutlookMailCode 入参邮箱,查该账号收件箱最近邮件,按顺序解析验证码后返回。
 // GET /api/outlook/mail/code?email=user@outlook.com
 func (p *proxyServer) handleAPIOutlookMailCode(w http.ResponseWriter, r *http.Request) {
 	email := strings.TrimSpace(r.URL.Query().Get("email"))
 	if email == "" {
 		http.Error(w, "missing email", http.StatusBadRequest)
 		return
+	}
+	top := 10
+	if v, e := strconv.Atoi(r.URL.Query().Get("top")); e == nil && v > 0 {
+		top = v
+	}
+	if top > 50 {
+		top = 50
 	}
 	id, err := p.store.GetOutlookIDByEmail(r.Context(), email)
 	if err != nil {
@@ -469,8 +485,8 @@ func (p *proxyServer) handleAPIOutlookMailCode(w http.ResponseWriter, r *http.Re
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// 1) 取收件箱最新一封
-	listURL := fmt.Sprintf("%s/me/mailfolders/inbox/messages?$top=1&$select=Id,Subject,From,ReceivedDateTime,BodyPreview&$orderby=ReceivedDateTime%%20desc", outlookMailAPIBase)
+	// 1) 取收件箱最近几封。只看最新一封时,非验证码邮件插队会导致误判为空。
+	listURL := fmt.Sprintf("%s/me/mailfolders/inbox/messages?$top=%d&$select=Id,Subject,From,ReceivedDateTime,BodyPreview&$orderby=ReceivedDateTime%%20desc", outlookMailAPIBase, top)
 	listData, err := p.outlookMailFetch(r.Context(), id, func() string { return listURL }, outlookMailListPrefer)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -478,29 +494,44 @@ func (p *proxyServer) handleAPIOutlookMailCode(w http.ResponseWriter, r *http.Re
 	}
 	msgs := summarizeOutlookMail(listData)
 	if len(msgs) == 0 {
-		writeJSON(w, map[string]any{"ok": false, "email": email, "code": "", "message": "收件箱为空"}, nil)
+		writeJSON(w, map[string]any{"ok": false, "email": email, "code": "", "scanned": 0, "message": "收件箱为空"}, nil)
 		return
 	}
-	latest := msgs[0]
-	mid := asString(latest["id"])
-	// 2) 取该邮件纯文本正文
-	getURL := fmt.Sprintf("%s/me/messages/%s?$select=Id,Subject,From,ReceivedDateTime,Body", outlookMailAPIBase, url.QueryEscape(mid))
-	msgData, err := p.outlookMailFetch(r.Context(), id, func() string { return getURL }, `outlook.body-content-type="text"`)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+	// 2) 从新到旧逐封取纯文本正文,正文 + 预览 + 主题一起解析。
+	for i, candidate := range msgs {
+		mid := asString(candidate["id"])
+		if mid == "" {
+			continue
+		}
+		getURL := fmt.Sprintf("%s/me/messages/%s?$select=Id,Subject,From,ReceivedDateTime,Body", outlookMailAPIBase, url.QueryEscape(mid))
+		msgData, err := p.outlookMailFetch(r.Context(), id, func() string { return getURL }, `outlook.body-content-type="text"`)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		msg := reshapeOutlookMessage(msgData)
+		text := strings.Join([]string{asString(msg["body"]), asString(candidate["preview"]), asString(msg["subject"])}, "\n")
+		code := extractVerificationCode(text)
+		if code == "" {
+			continue
+		}
+		writeJSON(w, map[string]any{
+			"ok":       true,
+			"email":    email,
+			"code":     code,
+			"subject":  msg["subject"],
+			"from":     msg["from"],
+			"received": msg["received"],
+			"scanned":  i + 1,
+		}, nil)
 		return
 	}
-	msg := reshapeOutlookMessage(msgData)
-	// 正文 + 预览 + 主题一起喂给解析器,提高命中率。
-	text := strings.Join([]string{asString(msg["body"]), asString(latest["preview"]), asString(msg["subject"])}, "\n")
-	code := extractVerificationCode(text)
 	writeJSON(w, map[string]any{
-		"ok":       code != "",
-		"email":    email,
-		"code":     code,
-		"subject":  msg["subject"],
-		"from":     msg["from"],
-		"received": msg["received"],
+		"ok":      false,
+		"email":   email,
+		"code":    "",
+		"scanned": len(msgs),
+		"message": "最近邮件未解析到验证码",
 	}, nil)
 }
 
@@ -598,7 +629,7 @@ const outlookMailHTML = `
 <body><div class="app">
   <aside class="sidebar"><div class="brand">AGENT-GO-PROXY</div><nav>
     <a class="nav-item" href="/">Dashboard</a><a class="nav-item" href="/routes">路由</a><a class="nav-item" href="/chains">链式代理</a>
-    <a class="nav-item" href="/openai">OPENAI</a><a class="nav-item active" href="/outlook">OUTLOOK</a><a class="nav-item" href="/api-keys">API Key</a><a class="nav-item" href="/herosms">HeroSMS</a>
+    <a class="nav-item" href="/openai">OPENAI</a><a class="nav-item" href="/xai">XAI</a><a class="nav-item" href="/gemini">GEMINI</a><a class="nav-item active" href="/outlook">OUTLOOK</a><a class="nav-item" href="/api-keys">API Key</a><a class="nav-item" href="/herosms">HeroSMS</a>
   </nav></aside>
   <main class="page">
     <div class="top">

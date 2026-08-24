@@ -11,14 +11,22 @@ import (
 const (
 	providerCodex  = "codex"
 	providerClaude = "claude"
+	providerXAI    = "xai"
+	providerGemini = "gemini"
 )
 
 // agentLabel 把内部 provider 标识映射成看板展示用的 Agent 名字。
 func agentLabel(provider string) string {
-	if provider == providerClaude {
+	switch provider {
+	case providerClaude:
 		return "Claude"
+	case providerXAI:
+		return "Grok"
+	case providerGemini:
+		return "Gemini"
+	default:
+		return "Codex"
 	}
-	return "Codex"
 }
 
 type requestMeta struct {

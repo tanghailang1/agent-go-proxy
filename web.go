@@ -63,7 +63,7 @@ var baseTemplate = template.Must(template.New("base").Funcs(template.FuncMap{
 			return "ok"
 		}
 	},
-}).Parse(indexHTML + detailHTML + routesHTML + chainsHTML + apiKeysHTML + openAIHTML + openAIAccountHTML + outlookHTML + outlookMailHTML + tokenStatsHTML + herosmsHTML))
+}).Parse(indexHTML + detailHTML + routesHTML + chainsHTML + apiKeysHTML + openAIHTML + openAIAccountHTML + xaiHTML + geminiHTML + outlookHTML + outlookMailHTML + tokenStatsHTML + herosmsHTML))
 
 func conversationFilterFromRequest(r *http.Request) ConversationFilter {
 	q := r.URL.Query()
@@ -622,6 +622,8 @@ const indexHTML = `
       <a class="nav-item" href="/routes">路由</a>
       <a class="nav-item" href="/chains">链式代理</a>
       <a class="nav-item" href="/openai">OPENAI</a>
+      <a class="nav-item" href="/xai">XAI</a>
+      <a class="nav-item" href="/gemini">GEMINI</a>
       <a class="nav-item" href="/outlook">OUTLOOK</a>
       <a class="nav-item" href="/api-keys">API Key</a>
       <a class="nav-item" href="/herosms">HeroSMS</a>
@@ -1068,6 +1070,8 @@ const chainsHTML = `
       <a class="nav-item" href="/routes">路由</a>
       <a class="nav-item active" href="/chains">链式代理</a>
       <a class="nav-item" href="/openai">OPENAI</a>
+      <a class="nav-item" href="/xai">XAI</a>
+      <a class="nav-item" href="/gemini">GEMINI</a>
       <a class="nav-item" href="/outlook">OUTLOOK</a>
       <a class="nav-item" href="/api-keys">API Key</a>
       <a class="nav-item" href="/herosms">HeroSMS</a>
@@ -2026,6 +2030,8 @@ const routesHTML = `
       <a class="nav-item active" href="/routes">路由</a>
       <a class="nav-item" href="/chains">链式代理</a>
       <a class="nav-item" href="/openai">OPENAI</a>
+      <a class="nav-item" href="/xai">XAI</a>
+      <a class="nav-item" href="/gemini">GEMINI</a>
       <a class="nav-item" href="/outlook">OUTLOOK</a>
       <a class="nav-item" href="/api-keys">API Key</a>
       <a class="nav-item" href="/herosms">HeroSMS</a>

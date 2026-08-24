@@ -134,7 +134,7 @@ const apiKeysHTML = `
     .modal h2{margin:0 0 18px;font-size:16px}
     .field{margin-bottom:14px}
     .field label{display:block;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:6px}
-    .field input{width:100%;height:40px;border:1px solid var(--line);border-radius:7px;padding:0 12px;font:inherit;color:var(--text);background:#fff}
+    .field input,.field select{width:100%;height:40px;border:1px solid var(--line);border-radius:7px;padding:0 12px;font:inherit;color:var(--text);background:#fff}
     .modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:22px}
     .empty{padding:38px 16px;text-align:center;color:var(--muted)}
     .err{color:var(--red);font-size:13px;min-height:18px;margin-top:4px}
@@ -155,6 +155,8 @@ const apiKeysHTML = `
       <a class="nav-item" href="/routes">路由</a>
       <a class="nav-item" href="/chains">链式代理</a>
       <a class="nav-item" href="/openai">OPENAI</a>
+      <a class="nav-item" href="/xai">XAI</a>
+      <a class="nav-item" href="/gemini">GEMINI</a>
       <a class="nav-item" href="/outlook">OUTLOOK</a>
       <a class="nav-item active" href="/api-keys">API Key</a>
       <a class="nav-item" href="/herosms">HeroSMS</a>
@@ -164,7 +166,7 @@ const apiKeysHTML = `
     <div class="top"><h1>API Key · 密钥配置</h1><button class="btn-primary" id="add-btn">+ 添加配置</button></div>
     <section class="table">
       <table>
-        <thead><tr><th>名称</th><th>API Key</th><th style="width:90px">启用</th><th style="width:150px">操作</th></tr></thead>
+        <thead><tr><th>名称</th><th>API Key</th><th style="width:120px">代理类型</th><th style="width:90px">启用</th><th style="width:150px">操作</th></tr></thead>
         <tbody id="key-rows"></tbody>
       </table>
       <div class="empty" id="empty-tip" style="display:none">还没有配置。点击右上角「添加配置」新建一个。</div>
@@ -177,6 +179,7 @@ const apiKeysHTML = `
     <h2 id="modal-title">添加配置</h2>
     <div class="field"><label>名称</label><input id="f-name" placeholder="便于识别的名称，可留空"></div>
     <div class="field"><label>API Key</label><input id="f-api-key" placeholder="sk-..." autocomplete="off"></div>
+    <div class="field"><label>代理类型</label><select id="f-provider"><option value="openai">OPENAI / GPT</option><option value="xai">XAI / Grok</option><option value="gemini">GEMINI / Antigravity</option></select></div>
     <div class="err" id="modal-err"></div>
     <div class="modal-actions">
       <button id="cancel-btn">取消</button>
@@ -214,6 +217,7 @@ function genApiKey(){
   return 'sk-' + s;
 }
 
+function providerLabel(p){p=p||'openai';if(p==='xai')return '<span class="mono">XAI</span>';if(p==='gemini')return '<span class="mono">GEMINI</span>';return '<span class="mono">OPENAI</span>'}
 function renderRows(){
   const tbody = document.getElementById('key-rows');
   const empty = document.getElementById('empty-tip');
@@ -227,6 +231,7 @@ function renderRows(){
     '<tr class="row-link" data-href="/stats/tokens?dim=api_key&id=' + k.id + '&name=' + encodeURIComponent(k.name || '') + '">' +
       '<td>' + (k.name ? esc(k.name) : '<span class="muted">未命名</span>') + '</td>' +
       '<td class="mono">' + maskKey(k.api_key) + '</td>' +
+      '<td>' + providerLabel(k.provider) + '</td>' +
       '<td>' +
         '<label class="switch"><input type="checkbox" data-toggle="' + k.id + '"' + (k.enabled ? ' checked' : '') + '><span class="slider"></span></label>' +
       '</td>' +
@@ -250,6 +255,7 @@ function openModal(key){
   document.getElementById('modal-title').textContent = key ? '编辑配置' : '添加配置';
   document.getElementById('f-name').value = key ? (key.name || '') : '';
   document.getElementById('f-api-key').value = key ? (key.api_key || '') : genApiKey();
+  document.getElementById('f-provider').value = key ? (key.provider || 'openai') : 'openai';
   errBox.textContent = '';
   overlay.classList.add('show');
   document.getElementById('f-api-key').focus();
@@ -259,7 +265,8 @@ function closeModal(){ overlay.classList.remove('show'); editingId = null; }
 async function saveKey(){
   const payload = {
     name: document.getElementById('f-name').value.trim(),
-    api_key: document.getElementById('f-api-key').value.trim()
+    api_key: document.getElementById('f-api-key').value.trim(),
+    provider: document.getElementById('f-provider').value
   };
   if (!payload.api_key){ errBox.textContent = 'API Key 不能为空'; return; }
   const url = editingId ? '/api/api-keys/' + editingId : '/api/api-keys';

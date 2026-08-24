@@ -110,8 +110,55 @@ type AccountAliasOption struct {
 	DisplayName string
 }
 
+// GeminiAccount 是通过 Antigravity/Google OAuth 登录的 Gemini Code Assist 账号。AuthJSON
+// 只在服务端使用，列表 API 不返回 token 明文。
+type GeminiAccount struct {
+	ID             int64     `json:"id"`
+	Name           string    `json:"name"`
+	Email          string    `json:"email"`
+	AccountID      string    `json:"account_id"`
+	AuthMode       string    `json:"auth_mode"`
+	Scope          string    `json:"scope"`
+	AuthJSON       string    `json:"-"`
+	TokenExpiresAt time.Time `json:"token_expires_at,omitempty"`
+	Status         any       `json:"status,omitempty"`
+	StatusError    string    `json:"status_error,omitempty"`
+	RefreshError   string    `json:"refresh_error,omitempty"`
+	StatusAt       time.Time `json:"status_at,omitempty"`
+	Models         any       `json:"models,omitempty"`
+	ModelsAt       time.Time `json:"models_at,omitempty"`
+	Available      bool      `json:"available"`
+	Enabled        bool      `json:"enabled"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+	SelectedModel  string    `json:"selected_model"`
+}
+
 // OpenAIAccount 是通过 Codex Bridge 登录的 ChatGPT 账号。AuthJSON 只在写入数据库时
 // 使用，列表 API 不返回该字段，避免浏览器页面接触 access/refresh token。
+// XAIAccount 是通过独立 Grok Bridge 登录的 xAI/Grok 账号。AuthJSON 只在写入数据库时
+// 使用；列表接口不要返回 token 明文。
+type XAIAccount struct {
+	ID             int64     `json:"id"`
+	Name           string    `json:"name"`
+	Email          string    `json:"email"`
+	AccountID      string    `json:"account_id"`
+	AuthMode       string    `json:"auth_mode"`
+	Scope          string    `json:"scope"`
+	AuthJSON       string    `json:"-"`
+	TokenExpiresAt time.Time `json:"token_expires_at,omitempty"`
+	Status         any       `json:"status,omitempty"`
+	StatusError    string    `json:"status_error,omitempty"`
+	RefreshError   string    `json:"refresh_error,omitempty"`
+	StatusAt       time.Time `json:"status_at,omitempty"`
+	Models         any       `json:"models,omitempty"`
+	ModelsAt       time.Time `json:"models_at,omitempty"`
+	Available      bool      `json:"available"`
+	Enabled        bool      `json:"enabled"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
 type OpenAIAccount struct {
 	ID          int64  `json:"id"`
 	Name        string `json:"name"`
@@ -195,14 +242,14 @@ func quotaExhausted(statusRaw string) bool {
 // APIRoute 是「路由」页配置的第三方 API 供应商,保存 Base URL / Model / API Key。
 // APIStyle(openai/anthropic)与 Protocol(接口协议)联动,Enabled 全表互斥只能一条为真。
 type APIRoute struct {
-	ID        int64     `json:"id"`
-	Name      string    `json:"name"`
-	BaseURL   string    `json:"base_url"`
-	Model     string    `json:"model"`
-	APIStyle  string    `json:"api_style"`
-	Protocol  string    `json:"protocol"`
-	APIKey    string    `json:"api_key"`
-	Enabled   bool      `json:"enabled"`
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	BaseURL  string `json:"base_url"`
+	Model    string `json:"model"`
+	APIStyle string `json:"api_style"`
+	Protocol string `json:"protocol"`
+	APIKey   string `json:"api_key"`
+	Enabled  bool   `json:"enabled"`
 	// Multimodal 标记这条路由的目标模型是否支持图片。仅在 Responses→Chat 转换时生效:
 	// true 才把 input_image 转成 image_url 转发;false(默认)则只留文字,避免非多模态上游 400。
 	Multimodal bool      `json:"multimodal"`
@@ -214,6 +261,8 @@ type APIRoute struct {
 type APIKey struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
+	// Provider 决定命中该 Key 后走哪类账号直连:openai 使用 OPENAI/Codex 账号,xai 使用 XAI/Grok 账号。
+	Provider string `json:"provider"`
 	// Enabled 为 false 时,MatchAPIKeyID 不再命中这条 Key,请求不会走它的账号直连路径。
 	Enabled   bool      `json:"enabled"`
 	APIKey    string    `json:"api_key"`
@@ -475,6 +524,7 @@ func (s *Store) migrate(ctx context.Context) error {
 				id BIGINT AUTO_INCREMENT PRIMARY KEY,
 				name VARCHAR(128) NOT NULL DEFAULT '',
 				api_key VARCHAR(512) NOT NULL DEFAULT '',
+				provider VARCHAR(32) NOT NULL DEFAULT 'openai',
 				enabled TINYINT(1) NOT NULL DEFAULT 1,
 				created_at DATETIME(6) NOT NULL,
 				updated_at DATETIME(6) NOT NULL,
@@ -543,15 +593,63 @@ func (s *Store) migrate(ctx context.Context) error {
 			codex_commit VARCHAR(64) NOT NULL DEFAULT '',
 			status_json LONGTEXT NOT NULL,
 			status_error TEXT NOT NULL,
+			refresh_error TEXT NULL,
 			status_at DATETIME(6) NULL,
 			created_at DATETIME(6) NOT NULL,
 			updated_at DATETIME(6) NOT NULL,
 			UNIQUE KEY uk_openai_accounts_account_id (account_id),
 		INDEX idx_openai_accounts_updated_at (updated_at)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS xai_accounts (
+			id BIGINT AUTO_INCREMENT PRIMARY KEY,
+			name VARCHAR(128) NOT NULL DEFAULT '',
+			email VARCHAR(320) NOT NULL DEFAULT '',
+			account_id VARCHAR(128) NOT NULL,
+			auth_mode VARCHAR(64) NOT NULL DEFAULT '',
+			scope VARCHAR(512) NOT NULL DEFAULT '',
+			auth_json LONGTEXT NOT NULL,
+			token_expires_at DATETIME(6) NULL,
+			status_json LONGTEXT NOT NULL,
+			status_error TEXT NOT NULL,
+			refresh_error TEXT NULL,
+			status_at DATETIME(6) NULL,
+			models_json LONGTEXT NOT NULL,
+			models_at DATETIME(6) NULL,
+			available TINYINT(1) NOT NULL DEFAULT 1,
+			selected_model VARCHAR(128) NOT NULL DEFAULT '',
+			enabled TINYINT(1) NOT NULL DEFAULT 1,
+			created_at DATETIME(6) NOT NULL,
+			updated_at DATETIME(6) NOT NULL,
+			UNIQUE KEY uk_xai_accounts_account_id (account_id),
+			INDEX idx_xai_accounts_updated_at (updated_at)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 		// outlook_login_tokens 的权威 schema 归 outlook-login-automation skill 所有;
 		// 这里用同样的 IF NOT EXISTS DDL 兜底,保证代理单独启动(skill 从未跑过)时
 		// OUTLOOK 页面查询不因表缺失而报错。skill 已建表时这里是空操作。
+
+		`CREATE TABLE IF NOT EXISTS gemini_accounts (
+			id BIGINT AUTO_INCREMENT PRIMARY KEY,
+			name VARCHAR(128) NOT NULL DEFAULT '',
+			email VARCHAR(320) NOT NULL DEFAULT '',
+			account_id VARCHAR(128) NOT NULL,
+			auth_mode VARCHAR(64) NOT NULL DEFAULT 'consumer',
+			scope VARCHAR(1024) NOT NULL DEFAULT '',
+			auth_json LONGTEXT NOT NULL,
+			token_expires_at DATETIME(6) NULL,
+			status_json LONGTEXT NOT NULL,
+			status_error TEXT NOT NULL,
+			refresh_error TEXT NULL,
+			status_at DATETIME(6) NULL,
+			models_json LONGTEXT NOT NULL,
+			models_at DATETIME(6) NULL,
+			available TINYINT(1) NOT NULL DEFAULT 1,
+			selected_model VARCHAR(128) NOT NULL DEFAULT '',
+			enabled TINYINT(1) NOT NULL DEFAULT 1,
+			created_at DATETIME(6) NOT NULL,
+			updated_at DATETIME(6) NOT NULL,
+			UNIQUE KEY uk_gemini_accounts_account_id (account_id),
+			INDEX idx_gemini_accounts_updated_at (updated_at)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 		`CREATE TABLE IF NOT EXISTS outlook_login_tokens (
 			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 			email VARCHAR(320) NOT NULL,
@@ -651,6 +749,43 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	// 旧库补 api_keys.enabled,默认 1:已存在的 Key 迁移后保持启用,不改变原有行为。
 	if err := s.ensureColumn(ctx, "api_keys", "enabled", "TINYINT(1) NOT NULL DEFAULT 1 AFTER api_key"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "api_keys", "provider", "VARCHAR(32) NOT NULL DEFAULT 'openai' AFTER api_key"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "xai_accounts", "status_json", "LONGTEXT NOT NULL AFTER token_expires_at"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "xai_accounts", "status_error", "TEXT NOT NULL AFTER status_json"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "xai_accounts", "refresh_error", "TEXT NULL AFTER status_error"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "xai_accounts", "status_at", "DATETIME(6) NULL AFTER refresh_error"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "xai_accounts", "models_json", "LONGTEXT NOT NULL AFTER status_at"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "xai_accounts", "models_at", "DATETIME(6) NULL AFTER models_json"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "xai_accounts", "available", "TINYINT(1) NOT NULL DEFAULT 1 AFTER models_at"); err != nil {
+		return err
+	}
+
+	for _, col := range []string{"status_json LONGTEXT NOT NULL", "status_error TEXT NOT NULL", "refresh_error TEXT NULL", "status_at DATETIME(6) NULL", "models_json LONGTEXT NOT NULL", "models_at DATETIME(6) NULL", "available TINYINT(1) NOT NULL DEFAULT 1", "selected_model VARCHAR(128) NOT NULL DEFAULT ''", "enabled TINYINT(1) NOT NULL DEFAULT 1"} {
+		parts := strings.SplitN(col, " ", 2)
+		if err := s.ensureColumn(ctx, "gemini_accounts", parts[0], parts[1]); err != nil {
+			return err
+		}
+	}
+	// XAI/Grok 账号早期复用了 Codex provider 落 token_usages；按模型名把历史 Grok 明细补标,
+	// 这样 XAI 账号详情页能和 OPENAI 账号详情页分开统计,避免两张账号表 id 相同造成串数。
+	if _, err := s.db.ExecContext(ctx, `UPDATE token_usages SET provider='xai'
+		WHERE source_type='account' AND provider='codex' AND LOWER(model) LIKE 'grok%'`); err != nil {
 		return err
 	}
 	if err := s.ensureColumn(ctx, "openai_accounts", "status_json", "LONGTEXT NOT NULL AFTER codex_commit"); err != nil {
@@ -1175,6 +1310,232 @@ func (s *Store) UpsertOpenAIAccount(ctx context.Context, account OpenAIAccount) 
 	return id, err
 }
 
+func (s *Store) ListXAIAccounts(ctx context.Context) ([]XAIAccount, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,email,account_id,auth_mode,scope,'',token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,enabled,created_at,updated_at FROM xai_accounts ORDER BY created_at DESC, id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]XAIAccount, 0)
+	for rows.Next() {
+		var a XAIAccount
+		var expiresAt, statusAt, modelsAt sql.NullTime
+		var statusRaw, modelsRaw string
+		if err := rows.Scan(&a.ID, &a.Name, &a.Email, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.Enabled, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if expiresAt.Valid {
+			a.TokenExpiresAt = expiresAt.Time
+		}
+		if statusAt.Valid {
+			a.StatusAt = statusAt.Time
+		}
+		if modelsAt.Valid {
+			a.ModelsAt = modelsAt.Time
+		}
+		if strings.TrimSpace(statusRaw) != "" {
+			var v any
+			if json.Unmarshal([]byte(statusRaw), &v) == nil {
+				a.Status = v
+			}
+		}
+		if strings.TrimSpace(modelsRaw) != "" {
+			var v any
+			if json.Unmarshal([]byte(modelsRaw), &v) == nil {
+				a.Models = v
+			}
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertXAIAccount(ctx context.Context, account XAIAccount) (int64, error) {
+	if len(account.Name) > 128 {
+		return 0, errors.New("XAI 账号名称过长")
+	}
+	if len(account.Email) > 320 {
+		return 0, errors.New("XAI 账号邮箱过长")
+	}
+	if account.AccountID == "" {
+		return 0, errors.New("XAI account_id 为空")
+	}
+	now := time.Now()
+	res, err := s.db.ExecContext(ctx, `INSERT INTO xai_accounts
+		(name,email,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,models_json,available,enabled,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON DUPLICATE KEY UPDATE name=VALUES(name),email=VALUES(email),auth_mode=VALUES(auth_mode),scope=VALUES(scope),auth_json=VALUES(auth_json),token_expires_at=VALUES(token_expires_at),available=1,refresh_error=NULL,updated_at=VALUES(updated_at)`,
+		account.Name, account.Email, account.AccountID, account.AuthMode, account.Scope, account.AuthJSON, xaiNullableTime(account.TokenExpiresAt), "", "", "", true, true, now, now)
+	if err != nil {
+		return 0, err
+	}
+	id, _ := res.LastInsertId()
+	if id == 0 {
+		_ = s.db.QueryRowContext(ctx, `SELECT id FROM xai_accounts WHERE account_id=?`, account.AccountID).Scan(&id)
+	}
+	return id, nil
+}
+
+func (s *Store) GetXAIAccount(ctx context.Context, id int64) (XAIAccount, error) {
+	var a XAIAccount
+	var expiresAt, statusAt, modelsAt sql.NullTime
+	var statusRaw, modelsRaw string
+	err := s.db.QueryRowContext(ctx, `SELECT id,name,email,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,enabled,created_at,updated_at FROM xai_accounts WHERE id=?`, id).Scan(&a.ID, &a.Name, &a.Email, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.Enabled, &a.CreatedAt, &a.UpdatedAt)
+	if err != nil {
+		return XAIAccount{}, err
+	}
+	if expiresAt.Valid {
+		a.TokenExpiresAt = expiresAt.Time
+	}
+	if statusAt.Valid {
+		a.StatusAt = statusAt.Time
+	}
+	if modelsAt.Valid {
+		a.ModelsAt = modelsAt.Time
+	}
+	if strings.TrimSpace(statusRaw) != "" {
+		var v any
+		if json.Unmarshal([]byte(statusRaw), &v) == nil {
+			a.Status = v
+		}
+	}
+	if strings.TrimSpace(modelsRaw) != "" {
+		var v any
+		if json.Unmarshal([]byte(modelsRaw), &v) == nil {
+			a.Models = v
+		}
+	}
+	return a, nil
+}
+
+// EnabledXAIAccountsForProxy 返回所有启用的 XAI/Grok 账号(含 AuthJSON),供 API Key XAI 直连路径使用。
+func (s *Store) EnabledXAIAccountsForProxy(ctx context.Context) ([]XAIAccount, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,email,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,enabled,created_at,updated_at FROM xai_accounts WHERE enabled=1 AND available=1 AND (refresh_error IS NULL OR refresh_error='') ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []XAIAccount
+	for rows.Next() {
+		var a XAIAccount
+		var expiresAt, statusAt, modelsAt sql.NullTime
+		var statusRaw, modelsRaw string
+		if err := rows.Scan(&a.ID, &a.Name, &a.Email, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.Enabled, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if expiresAt.Valid {
+			a.TokenExpiresAt = expiresAt.Time
+		}
+		if statusAt.Valid {
+			a.StatusAt = statusAt.Time
+		}
+		if modelsAt.Valid {
+			a.ModelsAt = modelsAt.Time
+		}
+		if strings.TrimSpace(statusRaw) != "" {
+			var v any
+			if json.Unmarshal([]byte(statusRaw), &v) == nil {
+				a.Status = v
+			}
+		}
+		if strings.TrimSpace(modelsRaw) != "" {
+			var v any
+			if json.Unmarshal([]byte(modelsRaw), &v) == nil {
+				a.Models = v
+			}
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateXAIAccountStatus(ctx context.Context, id int64, statusJSON, statusError string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE xai_accounts SET status_json=?, status_error=?, status_at=?, updated_at=? WHERE id=?`, statusJSON, statusError, time.Now(), time.Now(), id)
+	return err
+}
+
+// UpdateXAIAccountAuth 刷新成功后回写完整 Grok 凭证与新的 access token 过期时间。
+// 必须整份覆盖 auth_json:OIDC refresh token 可能轮换，旧 refresh_token 继续用会 invalid_grant。
+func (s *Store) UpdateXAIAccountAuth(ctx context.Context, id int64, authJSON string, expiresAt time.Time) error {
+	if !json.Valid([]byte(authJSON)) {
+		return errors.New("刷新返回的 XAI 鉴权 JSON 无效")
+	}
+	var expires any
+	if !expiresAt.IsZero() {
+		expires = expiresAt
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE xai_accounts
+		SET auth_json=?, token_expires_at=?, refresh_error=NULL, updated_at=? WHERE id=?`,
+		authJSON, expires, time.Now(), id)
+	return err
+}
+
+func (s *Store) UpdateXAIAccountTokenExpiry(ctx context.Context, id int64, expiresAt time.Time) error {
+	var expires any
+	if !expiresAt.IsZero() {
+		expires = expiresAt
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE xai_accounts SET token_expires_at=? WHERE id=?`, expires, id)
+	return err
+}
+
+// SetXAIAccountRefreshError 记录刷新失败原因；permanent 失败时页面据此显示「需重新登录」。
+func (s *Store) SetXAIAccountRefreshError(ctx context.Context, id int64, message string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE xai_accounts SET refresh_error=? WHERE id=?`, message, id)
+	return err
+}
+
+func (s *Store) SetXAIAccountAvailable(ctx context.Context, id int64, available bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE xai_accounts SET available=? WHERE id=?`, available, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) ToggleXAIAccountAvailable(ctx context.Context, id int64) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var available bool
+	if err := tx.QueryRowContext(ctx, `SELECT available FROM xai_accounts WHERE id=? FOR UPDATE`, id).Scan(&available); err != nil {
+		return false, err
+	}
+	next := !available
+	if _, err := tx.ExecContext(ctx, `UPDATE xai_accounts SET available=? WHERE id=?`, next, id); err != nil {
+		return false, err
+	}
+	return next, tx.Commit()
+}
+
+func (s *Store) UpdateXAIAccountModels(ctx context.Context, id int64, modelsJSON string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE xai_accounts SET models_json=?, models_at=?, updated_at=? WHERE id=?`, modelsJSON, time.Now(), time.Now(), id)
+	return err
+}
+
+func (s *Store) DeleteXAIAccount(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM xai_accounts WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func xaiNullableTime(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t
+}
+
 // DeleteOpenAIAccount 删除 GPT 账号。deleteOutlook=true 时,再把 OUTLOOK 里同邮箱的邮箱记录
 // (含 token 与 cookie)一并删掉——这两边本来是同一个号的两半;deleteOutlook=false 时只删 GPT
 // 账号本身,保留邮箱记录。返回顺带删掉的 outlook 行数,供页面提示(不级联时恒为 0)。
@@ -1697,10 +2058,29 @@ type TokenModelSeriesPoint struct {
 
 // tokenDimColumn 把维度名安全映射到 token_usages 的过滤列(白名单,防注入)。
 var tokenDimColumn = map[string]string{
-	"route":   "route_id",
-	"chain":   "chain_id",
-	"api_key": "api_key_id",
-	"account": "account_db_id",
+	"route":          "route_id",
+	"chain":          "chain_id",
+	"api_key":        "api_key_id",
+	"account":        "account_db_id",
+	"xai_account":    "account_db_id",
+	"gemini_account": "account_db_id",
+}
+
+func tokenDimWhere(dim string) (column string, extra string, ok bool) {
+	column, ok = tokenDimColumn[dim]
+	if !ok {
+		return "", "", false
+	}
+	switch dim {
+	case "account":
+		return column, " AND provider<>'xai'", true
+	case "xai_account":
+		return column, " AND provider='xai'", true
+	case "gemini_account":
+		return column, " AND provider='gemini'", true
+	default:
+		return column, "", true
+	}
 }
 
 // tokenGranularityExpr 把粒度名映射到分组用的期间列(白名单)。
@@ -1712,7 +2092,7 @@ var tokenGranularityExpr = map[string]string{
 
 // TokenSeries 按维度(路由/链式/API Key/账号)与粒度(天/月/年)聚合 token 消耗时间序列。
 func (s *Store) TokenSeries(ctx context.Context, dim string, id int64, granularity string) ([]TokenPoint, error) {
-	column, ok := tokenDimColumn[dim]
+	column, extraWhere, ok := tokenDimWhere(dim)
 	if !ok {
 		return nil, errors.New("不支持的统计维度")
 	}
@@ -1723,7 +2103,7 @@ func (s *Store) TokenSeries(ctx context.Context, dim string, id int64, granulari
 	rows, err := s.db.QueryContext(ctx, `SELECT `+periodExpr+` AS period,
 		COUNT(*) requests, COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
 		COALESCE(SUM(cached_tokens),0), COALESCE(SUM(total_tokens),0)
-		FROM token_usages WHERE `+column+`=?
+		FROM token_usages WHERE `+column+`=?`+extraWhere+`
 		GROUP BY period ORDER BY period ASC`, id)
 	if err != nil {
 		return nil, err
@@ -1743,7 +2123,7 @@ func (s *Store) TokenSeries(ctx context.Context, dim string, id int64, granulari
 // TokenSeriesByModel 按维度与粒度做「时间桶 × 模型」二维聚合:每个时间点上每个模型各一行。
 // 用于请求数/ token 消耗的分组柱状图(同一时间点内各模型并排)。
 func (s *Store) TokenSeriesByModel(ctx context.Context, dim string, id int64, granularity string) ([]TokenModelSeriesPoint, error) {
-	column, ok := tokenDimColumn[dim]
+	column, extraWhere, ok := tokenDimWhere(dim)
 	if !ok {
 		return nil, errors.New("不支持的统计维度")
 	}
@@ -1755,7 +2135,7 @@ func (s *Store) TokenSeriesByModel(ctx context.Context, dim string, id int64, gr
 		COALESCE(NULLIF(model,''),'unknown') model,
 		COUNT(*) requests, COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
 		COALESCE(SUM(cached_tokens),0), COALESCE(SUM(total_tokens),0)
-		FROM token_usages WHERE `+column+`=?
+		FROM token_usages WHERE `+column+`=?`+extraWhere+`
 		GROUP BY period, model ORDER BY period ASC, SUM(total_tokens) DESC`, id)
 	if err != nil {
 		return nil, err
@@ -2033,7 +2413,7 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 }
 
 func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, api_key, enabled, created_at, updated_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, api_key, provider, enabled, created_at, updated_at
 		FROM api_keys ORDER BY updated_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
@@ -2042,9 +2422,10 @@ func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 	out := make([]APIKey, 0)
 	for rows.Next() {
 		var k APIKey
-		if err := rows.Scan(&k.ID, &k.Name, &k.APIKey, &k.Enabled, &k.CreatedAt, &k.UpdatedAt); err != nil {
+		if err := rows.Scan(&k.ID, &k.Name, &k.APIKey, &k.Provider, &k.Enabled, &k.CreatedAt, &k.UpdatedAt); err != nil {
 			return nil, err
 		}
+		k.Provider = normalizeAPIKeyProvider(k.Provider)
 		out = append(out, k)
 	}
 	return out, rows.Err()
@@ -2053,19 +2434,27 @@ func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 // MatchAPIKeyID 判断客户端带来的 key 是否命中「API Key」页配置,命中返回其 id(用于 token 明细关联)。
 // 只匹配 enabled=1 的 Key:停用的 Key 不再命中,请求会落到其它转发计划而非走它的账号直连。
 func (s *Store) MatchAPIKeyID(ctx context.Context, key string) (int64, bool, error) {
+	matched, ok, err := s.MatchAPIKey(ctx, key)
+	return matched.ID, ok, err
+}
+
+// MatchAPIKey 返回命中的完整 API Key 配置。provider 决定后续直连 OPENAI 还是 XAI。
+func (s *Store) MatchAPIKey(ctx context.Context, key string) (APIKey, bool, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
-		return 0, false, nil
+		return APIKey{}, false, nil
 	}
-	var id int64
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM api_keys WHERE api_key=? AND enabled=1 ORDER BY id LIMIT 1`, key).Scan(&id)
+	var out APIKey
+	err := s.db.QueryRowContext(ctx, `SELECT id, name, api_key, provider, enabled, created_at, updated_at FROM api_keys WHERE api_key=? AND enabled=1 ORDER BY id LIMIT 1`, key).
+		Scan(&out.ID, &out.Name, &out.APIKey, &out.Provider, &out.Enabled, &out.CreatedAt, &out.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+		return APIKey{}, false, nil
 	}
 	if err != nil {
-		return 0, false, err
+		return APIKey{}, false, err
 	}
-	return id, true, nil
+	out.Provider = normalizeAPIKeyProvider(out.Provider)
+	return out, true, nil
 }
 
 // DefaultOpenAIAccount 取用于直连反代的 GPT 账号。当前按 id 取第一个(只配了一个),
@@ -2157,8 +2546,8 @@ func (s *Store) CreateAPIKey(ctx context.Context, in APIKey) (int64, error) {
 	}
 	now := time.Now()
 	// 新建默认启用;启用/停用之后统一走 ToggleAPIKey,编辑弹窗不改这个字段。
-	res, err := s.db.ExecContext(ctx, `INSERT INTO api_keys (name, api_key, enabled, created_at, updated_at)
-		VALUES (?, ?, 1, ?, ?)`, in.Name, in.APIKey, now, now)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO api_keys (name, api_key, provider, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, 1, ?, ?)`, in.Name, in.APIKey, in.Provider, now, now)
 	if err != nil {
 		return 0, err
 	}
@@ -2190,8 +2579,8 @@ func (s *Store) UpdateAPIKey(ctx context.Context, id int64, in APIKey) error {
 	if err := validateAPIKey(&in); err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE api_keys SET name=?, api_key=?, updated_at=? WHERE id=?`,
-		in.Name, in.APIKey, time.Now(), id)
+	res, err := s.db.ExecContext(ctx, `UPDATE api_keys SET name=?, api_key=?, provider=?, updated_at=? WHERE id=?`,
+		in.Name, in.APIKey, in.Provider, time.Now(), id)
 	if err != nil {
 		return err
 	}
@@ -2224,6 +2613,7 @@ func (s *Store) DeleteAPIKey(ctx context.Context, id int64) error {
 func validateAPIKey(in *APIKey) error {
 	in.Name = strings.TrimSpace(in.Name)
 	in.APIKey = strings.TrimSpace(in.APIKey)
+	in.Provider = normalizeAPIKeyProvider(in.Provider)
 	if in.APIKey == "" {
 		return errors.New("API Key 不能为空")
 	}
@@ -2234,6 +2624,17 @@ func validateAPIKey(in *APIKey) error {
 		return errors.New("API Key 过长")
 	}
 	return nil
+}
+
+func normalizeAPIKeyProvider(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "xai", "grok":
+		return "xai"
+	case "gemini", "antigravity":
+		return "gemini"
+	default:
+		return "openai"
+	}
 }
 
 func (s *Store) ListChainProxies(ctx context.Context) ([]ChainProxy, error) {
@@ -3020,4 +3421,181 @@ func (s *Store) GetOutlookIDByEmail(ctx context.Context, email string) (int64, e
 	var id int64
 	err := s.db.QueryRowContext(ctx, `SELECT id FROM outlook_login_tokens WHERE email=? ORDER BY updated_at DESC, id DESC LIMIT 1`, email).Scan(&id)
 	return id, err
+}
+
+func scanGeminiAccount(rows interface{ Scan(dest ...any) error }) (GeminiAccount, error) {
+	var a GeminiAccount
+	var expiresAt, statusAt, modelsAt sql.NullTime
+	var statusRaw, modelsRaw string
+	if err := rows.Scan(&a.ID, &a.Name, &a.Email, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.SelectedModel, &a.Enabled, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		return a, err
+	}
+	if expiresAt.Valid {
+		a.TokenExpiresAt = expiresAt.Time
+	}
+	if statusAt.Valid {
+		a.StatusAt = statusAt.Time
+	}
+	if modelsAt.Valid {
+		a.ModelsAt = modelsAt.Time
+	}
+	if strings.TrimSpace(statusRaw) != "" {
+		var v any
+		if json.Unmarshal([]byte(statusRaw), &v) == nil {
+			a.Status = v
+		}
+	}
+	if strings.TrimSpace(modelsRaw) != "" {
+		var v any
+		if json.Unmarshal([]byte(modelsRaw), &v) == nil {
+			a.Models = v
+		}
+	}
+	return a, nil
+}
+
+const geminiAccountSelect = `SELECT id,name,email,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,selected_model,enabled,created_at,updated_at FROM gemini_accounts`
+
+func (s *Store) ListGeminiAccounts(ctx context.Context) ([]GeminiAccount, error) {
+	rows, err := s.db.QueryContext(ctx, geminiAccountSelect+` ORDER BY created_at DESC, id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []GeminiAccount{}
+	for rows.Next() {
+		a, err := scanGeminiAccount(rows)
+		if err != nil {
+			return nil, err
+		}
+		a.AuthJSON = ""
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetGeminiAccount(ctx context.Context, id int64) (GeminiAccount, error) {
+	row := s.db.QueryRowContext(ctx, geminiAccountSelect+` WHERE id=?`, id)
+	return scanGeminiAccount(row)
+}
+
+func (s *Store) EnabledGeminiAccountsForProxy(ctx context.Context) ([]GeminiAccount, error) {
+	rows, err := s.db.QueryContext(ctx, geminiAccountSelect+` WHERE enabled=1 AND available=1 AND (refresh_error IS NULL OR refresh_error='') ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []GeminiAccount{}
+	for rows.Next() {
+		a, err := scanGeminiAccount(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertGeminiAccount(ctx context.Context, account GeminiAccount) (int64, error) {
+	account.Name = strings.TrimSpace(account.Name)
+	account.Email = strings.TrimSpace(account.Email)
+	account.AccountID = strings.TrimSpace(account.AccountID)
+	if account.AccountID == "" {
+		return 0, errors.New("Gemini account_id 为空")
+	}
+	if !json.Valid([]byte(account.AuthJSON)) {
+		return 0, errors.New("Gemini 鉴权 JSON 无效")
+	}
+	if len(account.Name) > 128 || len(account.Email) > 320 || len(account.AccountID) > 128 {
+		return 0, errors.New("Gemini 账号字段过长")
+	}
+	now := time.Now()
+	res, err := s.db.ExecContext(ctx, `INSERT INTO gemini_accounts
+		(name,email,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,models_json,available,selected_model,enabled,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON DUPLICATE KEY UPDATE name=VALUES(name),email=VALUES(email),auth_mode=VALUES(auth_mode),scope=VALUES(scope),auth_json=VALUES(auth_json),token_expires_at=VALUES(token_expires_at),available=1,refresh_error=NULL,updated_at=VALUES(updated_at)`,
+		account.Name, account.Email, account.AccountID, fallback(account.AuthMode, "consumer"), account.Scope, account.AuthJSON, xaiNullableTime(account.TokenExpiresAt), "", "", "", true, chooseGeminiModel(""), true, now, now)
+	if err != nil {
+		return 0, err
+	}
+	id, _ := res.LastInsertId()
+	if id == 0 {
+		_ = s.db.QueryRowContext(ctx, `SELECT id FROM gemini_accounts WHERE account_id=?`, account.AccountID).Scan(&id)
+	}
+	return id, nil
+}
+
+func (s *Store) UpdateGeminiAccountAuth(ctx context.Context, id int64, authJSON string, expiresAt time.Time) error {
+	if !json.Valid([]byte(authJSON)) {
+		return errors.New("刷新返回的 Gemini 鉴权 JSON 无效")
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE gemini_accounts SET auth_json=?, token_expires_at=?, refresh_error=NULL, updated_at=? WHERE id=?`, authJSON, xaiNullableTime(expiresAt), time.Now(), id)
+	return err
+}
+func (s *Store) UpdateGeminiAccountTokenExpiry(ctx context.Context, id int64, expiresAt time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE gemini_accounts SET token_expires_at=? WHERE id=?`, xaiNullableTime(expiresAt), id)
+	return err
+}
+func (s *Store) SetGeminiAccountRefreshError(ctx context.Context, id int64, message string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE gemini_accounts SET refresh_error=? WHERE id=?`, message, id)
+	return err
+}
+func (s *Store) UpdateGeminiAccountStatus(ctx context.Context, id int64, statusJSON, statusError string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE gemini_accounts SET status_json=?, status_error=?, status_at=?, updated_at=? WHERE id=?`, statusJSON, statusError, time.Now(), time.Now(), id)
+	return err
+}
+func (s *Store) UpdateGeminiAccountModels(ctx context.Context, id int64, modelsJSON string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE gemini_accounts SET models_json=?, models_at=?, updated_at=? WHERE id=?`, modelsJSON, time.Now(), time.Now(), id)
+	return err
+}
+func (s *Store) SetGeminiAccountAvailable(ctx context.Context, id int64, available bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE gemini_accounts SET available=? WHERE id=?`, available, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+func (s *Store) ToggleGeminiAccountAvailable(ctx context.Context, id int64) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var a bool
+	if err := tx.QueryRowContext(ctx, `SELECT available FROM gemini_accounts WHERE id=? FOR UPDATE`, id).Scan(&a); err != nil {
+		return false, err
+	}
+	n := !a
+	if _, err := tx.ExecContext(ctx, `UPDATE gemini_accounts SET available=? WHERE id=?`, n, id); err != nil {
+		return false, err
+	}
+	return n, tx.Commit()
+}
+func (s *Store) DeleteGeminiAccount(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM gemini_accounts WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) UpdateGeminiAccountSettings(ctx context.Context, id int64, model string) error {
+	model = strings.TrimSpace(model)
+	if len(model) > 128 {
+		return errors.New("模型配置字段过长")
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE gemini_accounts SET selected_model=?, updated_at=? WHERE id=?`, model, time.Now(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }

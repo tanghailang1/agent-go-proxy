@@ -46,6 +46,8 @@ const tokenStatsHTML = `
       <a class="nav-item" href="/routes">路由</a>
       <a class="nav-item" href="/chains">链式代理</a>
       <a class="nav-item" href="/openai">OPENAI</a>
+      <a class="nav-item" href="/xai">XAI</a>
+      <a class="nav-item" href="/gemini">GEMINI</a>
       <a class="nav-item" href="/outlook">OUTLOOK</a>
       <a class="nav-item" href="/api-keys">API Key</a>
       <a class="nav-item" href="/herosms">HeroSMS</a>
@@ -91,8 +93,8 @@ const tokenStatsHTML = `
 const DIM = {{.Dim}};
 const ID = {{.ID}};
 const NAME = {{.Name}};
-const dimLabel = {route:'路由',chain:'链式路由','api_key':'API Key',account:'OPENAI 账号'}[DIM] || DIM;
-const backHref = {route:'/routes',chain:'/chains','api_key':'/api-keys',account:'/openai'}[DIM] || '/';
+const dimLabel = {route:'路由',chain:'链式路由','api_key':'API Key',account:'OPENAI 账号',xai_account:'XAI · Grok 账号',gemini_account:'GEMINI 账号'}[DIM] || DIM;
+const backHref = {route:'/routes',chain:'/chains','api_key':'/api-keys',account:'/openai',xai_account:'/xai',gemini_account:'/gemini'}[DIM] || '/';
 document.getElementById('back').href = backHref;
 document.getElementById('title').textContent = 'Token 消耗详情 · ' + dimLabel + (NAME ? ' · ' + NAME : ' #' + ID);
 let granularity = 'day';

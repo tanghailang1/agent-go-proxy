@@ -591,9 +591,10 @@ func responsesImageURL(m map[string]any) string {
 // ---------------- 响应: chat → native ----------------
 
 type chatToolCall struct {
-	ID        string
-	Name      string
-	Arguments string
+	ID               string
+	Name             string
+	Arguments        string
+	ThoughtSignature string
 }
 
 type chatUsage struct {

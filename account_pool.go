@@ -21,6 +21,12 @@ const (
 	accountRateLimitCooldownMax = 30 * time.Minute
 )
 
+const xaiAccountPoolOffset int64 = 1_000_000_000
+const geminiAccountPoolOffset int64 = 2_000_000_000
+
+func xaiPoolAccountID(id int64) int64    { return id + xaiAccountPoolOffset }
+func geminiPoolAccountID(id int64) int64 { return id + geminiAccountPoolOffset }
+
 // accountPool 负责在「API Key 直连 GPT 账号」路径上做账号调度:
 //
 //   - 会话粘性:同一 session_id 尽量固定落在同一账号,复用其上下文缓存(命中 cached_tokens);
@@ -146,6 +152,115 @@ func (p *accountPool) OrderedAccounts(sessionID, model string, candidates []Open
 		return a.jitter < b.jitter
 	})
 	out := make([]OpenAIAccount, 0, len(items))
+	for _, item := range items {
+		out = append(out, item.account)
+	}
+	return out
+}
+
+func (p *accountPool) OrderedXAIAccounts(sessionID, model string, candidates []XAIAccount) []XAIAccount {
+	if len(candidates) == 0 {
+		return nil
+	}
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	stickyID := p.sticky[stickyKey(sessionID, model)]
+	type scored struct {
+		account  XAIAccount
+		poolID   int64
+		inflight int
+		cooling  bool
+		sticky   bool
+		lastUsed time.Time
+		jitter   int
+	}
+	items := make([]scored, 0, len(candidates))
+	for _, account := range candidates {
+		pid := xaiPoolAccountID(account.ID)
+		until, cooling := p.cooldown[pid]
+		if cooling && !until.After(now) {
+			delete(p.cooldown, pid)
+			cooling = false
+		}
+		items = append(items, scored{
+			account:  account,
+			poolID:   pid,
+			inflight: p.inflight[pid],
+			cooling:  cooling,
+			sticky:   pid == stickyID,
+			lastUsed: p.lastUsed[pid],
+			jitter:   rand.Intn(1 << 20),
+		})
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.cooling != b.cooling {
+			return !a.cooling
+		}
+		if a.sticky != b.sticky {
+			return a.sticky
+		}
+		if a.inflight != b.inflight {
+			return a.inflight < b.inflight
+		}
+		if !a.lastUsed.Equal(b.lastUsed) {
+			return a.lastUsed.Before(b.lastUsed)
+		}
+		return a.jitter < b.jitter
+	})
+	out := make([]XAIAccount, 0, len(items))
+	for _, item := range items {
+		out = append(out, item.account)
+	}
+	return out
+}
+
+func (p *accountPool) OrderedGeminiAccounts(sessionID, model string, candidates []GeminiAccount) []GeminiAccount {
+	if len(candidates) == 0 {
+		return nil
+	}
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	stickyID := p.sticky[stickyKey(sessionID, model)]
+	type scored struct {
+		account  GeminiAccount
+		poolID   int64
+		inflight int
+		cooling  bool
+		sticky   bool
+		lastUsed time.Time
+		jitter   int
+	}
+	items := make([]scored, 0, len(candidates))
+	for _, account := range candidates {
+		pid := geminiPoolAccountID(account.ID)
+		until, cooling := p.cooldown[pid]
+		if cooling && !until.After(now) {
+			delete(p.cooldown, pid)
+			cooling = false
+		}
+		items = append(items, scored{account: account, poolID: pid, inflight: p.inflight[pid], cooling: cooling, sticky: pid == stickyID, lastUsed: p.lastUsed[pid], jitter: rand.Intn(1 << 20)})
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.cooling != b.cooling {
+			return !a.cooling
+		}
+		if a.sticky != b.sticky {
+			return a.sticky
+		}
+		if a.inflight != b.inflight {
+			return a.inflight < b.inflight
+		}
+		if !a.lastUsed.Equal(b.lastUsed) {
+			return a.lastUsed.Before(b.lastUsed)
+		}
+		return a.jitter < b.jitter
+	})
+	out := make([]GeminiAccount, 0, len(items))
 	for _, item := range items {
 		out = append(out, item.account)
 	}
