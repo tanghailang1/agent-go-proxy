@@ -33,6 +33,43 @@ func TestClassifyOutlookLoginState(t *testing.T) {
 			want: "stay_signed_in",
 		},
 		{
+			name: "保持登录状态结构化隐藏字段",
+			snap: domSnapshot{Href: "https://login.live.com/", Ready: "complete",
+				Inputs:   []domMeta{{Tag: "input", Type: "hidden", Name: "LoginOptions"}, {Tag: "input", Type: "hidden", Name: "type", Value: "28"}},
+				Buttons:  []domMeta{{Tag: "button", ID: "close-button", Type: "submit"}, {Tag: "button", Type: "submit"}, {Tag: "button", Type: "submit"}},
+				BodyText: ""},
+			want: "stay_signed_in",
+		},
+		{
+			name: "账号 Abuse 解锁确认页",
+			snap: domSnapshot{Href: "https://account.live.com/Abuse?mkt=ZH-CN", Ready: "complete",
+				Buttons:  []domMeta{{Tag: "button", ID: "close-button", Type: "button"}, {Tag: "button", Type: "submit"}},
+				BodyText: "account locked"},
+			want: "abuse_submit",
+		},
+		{
+			name: "login.live.com 上的可继续账号锁定页",
+			snap: domSnapshot{Href: "https://login.live.com/login.srf", Ready: "complete",
+				Buttons:  []domMeta{{Tag: "button", ID: "close-button", Type: "button"}, {Tag: "button", Type: "submit"}},
+				BodyText: "Your account has been locked. Next"},
+			want: "abuse_submit",
+		},
+		{
+			name: "账号 Abuse hsprotect 按压验证页",
+			snap: domSnapshot{Href: "https://account.live.com/Abuse?mkt=ZH-CN", Ready: "complete",
+				Buttons:  []domMeta{{Tag: "button", ID: "back-button", Type: "button"}},
+				Iframes:  []domMeta{{Tag: "iframe", Src: "https://iframe.hsprotect.net/index.html?app_id=x"}},
+				BodyText: ""},
+			want: "abuse_captcha",
+		},
+		{
+			name: "passkey 触控 ID 页面",
+			snap: domSnapshot{Href: "https://login.microsoft.com/consumers/fido/create?mkt=zh-CN", Ready: "complete",
+				Buttons:  []domMeta{{Tag: "input", ID: "idBtn_Back", Type: "button"}},
+				BodyText: ""},
+			want: "passkey_enroll",
+		},
+		{
 			// cookie 横幅那句 "improve your experience" 里含 "prove you",
 			// 用宽泛子串判定会把正常页面误判成人机验证。
 			name: "cookie 横幅不能误判成验证码",

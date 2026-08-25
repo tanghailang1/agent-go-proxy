@@ -283,16 +283,14 @@ func (m *outlookLoginManager) run(ctx context.Context, id, email, password strin
 	}
 	m.setState(id, "capturing", "登录成功，正在抓取 cookie 与 token…")
 
-	// 打开一次邮箱页:让 Outlook Web 自己走完会话建立,顺带拿到 outlook.live.com 域的
-	// cookie(与 skill 的行为一致)。失败不致命,静默授权只依赖 login.* 域的会话 cookie。
+	// 打开一次邮箱页触发 Outlook 域会话建立即可,不要等 account.microsoft.com 首页或邮箱页
+	// 完全加载。静默授权主要依赖 login/account 域 cookie;等完整邮箱加载会在成功后白白卡几十秒。
 	openCtx, cancelOpen := context.WithTimeout(ctx, 15*time.Second)
 	if err := session.OpenTab(openCtx, outlookMailboxURL); err != nil {
 		log.Printf("outlook login: 打开邮箱页失败(忽略): %v", err)
 	}
 	cancelOpen()
-	waitForOutlookURL(ctx, session, outlookMailboxWait, func(url string) bool {
-		return strings.Contains(strings.ToLower(url), "outlook.live.com/mail")
-	})
+	_ = sleepCtx(ctx, 1200*time.Millisecond)
 
 	callCtx, cancelCall := context.WithTimeout(ctx, 20*time.Second)
 	userAgent, uaErr := session.UserAgent(callCtx)

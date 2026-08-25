@@ -29,21 +29,36 @@ const outlookHelperJS = `
   window.__outlookLoginBot = {
     vis: e => !!e && e.offsetParent !== null && !e.disabled && getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0,
     meta: (e, i) => { const r = e.getBoundingClientRect(); return {
-      idx:i, tag:e.tagName.toLowerCase(), id:e.id||'', name:e.getAttribute('name')||'', type:e.getAttribute('type')||'', role:e.getAttribute('role')||'', aria:e.getAttribute('aria-label')||'', placeholder:e.getAttribute('placeholder')||'',
+      idx:i, tag:e.tagName.toLowerCase(), id:e.id||'', name:e.getAttribute('name')||'', type:e.getAttribute('type')||'', role:e.getAttribute('role')||'', aria:e.getAttribute('aria-label')||'', placeholder:e.getAttribute('placeholder')||'', src:e.getAttribute('src')||'',
       value:e.value||'', text:(e.innerText||e.value||e.getAttribute('aria-label')||e.getAttribute('placeholder')||'').trim().slice(0,500),
-      x:r.left+r.width/2, y:r.top+r.height/2, visible: window.__outlookLoginBot.vis(e)
+      x:r.left+r.width/2, y:r.top+r.height/2, left:r.left, top:r.top, width:r.width, height:r.height, visible: window.__outlookLoginBot.vis(e)
     }; },
     snapshot: () => ({
       href: location.href, title: document.title, ready: document.readyState,
       headings: [...document.querySelectorAll('h1,h2,[role=heading]')].filter(window.__outlookLoginBot.vis).map(window.__outlookLoginBot.meta),
-      inputs: [...document.querySelectorAll('input,textarea')].filter(window.__outlookLoginBot.vis).map(window.__outlookLoginBot.meta),
+      inputs: [...document.querySelectorAll('input,textarea')].filter(e => window.__outlookLoginBot.vis(e) || ['LoginOptions','type','fidoPostUrl','authenticator','transports','aaguid','credentialDeviceType','postBackUrl','memberName'].includes(e.name || e.id || '')).map(window.__outlookLoginBot.meta),
       buttons: [...document.querySelectorAll('button,input[type=submit],input[type=button],[role=button]')].filter(window.__outlookLoginBot.vis).map(window.__outlookLoginBot.meta),
+      iframes: [...document.querySelectorAll('iframe')].filter(window.__outlookLoginBot.vis).map(window.__outlookLoginBot.meta),
       errors: [...document.querySelectorAll('[role=alert],[aria-live=assertive],[id$="Error"],.alert-error')].filter(window.__outlookLoginBot.vis).map(window.__outlookLoginBot.meta),
       bodyText: (document.body ? document.body.innerText : '').slice(0,2500)
     }),
     input: pats => { for (const e of [...document.querySelectorAll('input,textarea')].filter(window.__outlookLoginBot.vis)) { const s=[e.id,e.name,e.type,e.placeholder,e.getAttribute('aria-label'),e.autocomplete].join(' ').toLowerCase(); if (pats.some(p => s.includes(p))) return window.__outlookLoginBot.meta(e,0); } return null; },
     button: pats => { for (const e of [...document.querySelectorAll('button,input[type=submit],input[type=button],[role=button]')].filter(window.__outlookLoginBot.vis)) { const s=(e.innerText||e.value||e.getAttribute('aria-label')||'').toLowerCase(); if (pats.some(p => s.includes(p))) return window.__outlookLoginBot.meta(e,0); } return null; },
-    buttonExact: labels => { const lower = labels.map(x => x.toLowerCase()); for (const e of [...document.querySelectorAll('button,input[type=submit],input[type=button],[role=button]')].filter(window.__outlookLoginBot.vis)) { const s=(e.innerText||e.value||e.getAttribute('aria-label')||'').trim().toLowerCase(); if (lower.includes(s)) return window.__outlookLoginBot.meta(e,0); } return null; }
+    buttonExact: labels => { const lower = labels.map(x => x.toLowerCase()); for (const e of [...document.querySelectorAll('button,input[type=submit],input[type=button],[role=button]')].filter(window.__outlookLoginBot.vis)) { const s=(e.innerText||e.value||e.getAttribute('aria-label')||'').trim().toLowerCase(); if (lower.includes(s)) return window.__outlookLoginBot.meta(e,0); } return null; },
+    bySelector: sel => { const e = document.querySelector(sel); return window.__outlookLoginBot.vis(e) ? window.__outlookLoginBot.meta(e,0) : null; },
+    primarySubmit: () => {
+      const badId = e => ['close-button','back-button'].includes((e.id||'').toLowerCase());
+      const nodes = [...document.querySelectorAll('button,input[type=submit],input[type=button],[role=button]')].filter(window.__outlookLoginBot.vis).filter(e => !badId(e));
+      const submits = nodes.filter(e => ((e.getAttribute('type')||'').toLowerCase() === 'submit'));
+      if (submits.length) return window.__outlookLoginBot.meta(submits[0],0);
+      const scored = nodes.map(e => ({e, r:e.getBoundingClientRect()}))
+        .filter(x => x.r.width >= 80 && x.r.height >= 24)
+        .sort((a,b) => (b.r.width*b.r.height - a.r.width*a.r.height) || (b.r.top - a.r.top));
+      return scored.length ? window.__outlookLoginBot.meta(scored[0].e,0) : null;
+    },
+    stayYes: () => { if (!document.querySelector('input[name="LoginOptions"]')) return null; for (const e of [...document.querySelectorAll('button[type=submit],input[type=submit]')].filter(window.__outlookLoginBot.vis)) { if ((e.id||'').toLowerCase() === 'close-button') continue; return window.__outlookLoginBot.meta(e,0); } return null; },
+    passwordChoice: () => { if (!document.querySelector('#proof-confirmation-email-input')) return null; const nodes = [...document.querySelectorAll('[role=button],button,input[type=button],span')].filter(window.__outlookLoginBot.vis).filter(e => (e.tagName.toLowerCase()==='span' && (e.getAttribute('role')||'').toLowerCase()==='button') || (e.getAttribute('role')||'').toLowerCase()==='button'); return nodes.length ? window.__outlookLoginBot.meta(nodes[nodes.length-1],0) : null; },
+    holdIframe: () => { const frames = [...document.querySelectorAll('iframe')].filter(window.__outlookLoginBot.vis).map(window.__outlookLoginBot.meta); return frames.find(f => /iframe\.hsprotect\.net/i.test(f.src || f.value || f.text || '')) || frames.find(f => /hsprotect/i.test(f.id+f.name+f.aria+f.placeholder+f.text)) || frames[0] || null; }
   };
   return true;
 })();
@@ -60,10 +75,15 @@ type domMeta struct {
 	Role        string  `json:"role"`
 	Aria        string  `json:"aria"`
 	Placeholder string  `json:"placeholder"`
+	Src         string  `json:"src"`
 	Value       string  `json:"value"`
 	Text        string  `json:"text"`
 	X           float64 `json:"x"`
 	Y           float64 `json:"y"`
+	Left        float64 `json:"left"`
+	Top         float64 `json:"top"`
+	Width       float64 `json:"width"`
+	Height      float64 `json:"height"`
 	Visible     bool    `json:"visible"`
 }
 
@@ -74,6 +94,7 @@ type domSnapshot struct {
 	Headings []domMeta `json:"headings"`
 	Inputs   []domMeta `json:"inputs"`
 	Buttons  []domMeta `json:"buttons"`
+	Iframes  []domMeta `json:"iframes"`
 	// Errors 是页面上可见的报错块(role=alert / *Error 等)。bodyText 会被截断到 2500 字,
 	// 单拎出来既能保证报错文案一定参与判定,也能原样回报给页面。
 	Errors   []domMeta `json:"errors"`
@@ -110,8 +131,6 @@ var outlookProblemPhrases = []string{
 	"couldn't find an account",
 	"no account found",
 	"enter a valid email address",
-	"temporarily blocked",
-	"account has been locked",
 	"too many times",
 	"something went wrong",
 	"password sign-in isn't available",
@@ -141,6 +160,24 @@ func classifyOutlookLoginState(s domSnapshot) string {
 	href := strings.ToLower(s.Href)
 	all := strings.Join([]string{body, headings, href}, " ")
 
+	if isOutlookPasskeyEnrollPage(s) {
+		return "passkey_enroll"
+	}
+	if isOutlookAbusePage(s) {
+		// Abuse locked 页会提前挂载 hsprotect iframe,但此时页面上仍有 Next/Continue
+		// 主按钮。必须先点主按钮进入挑战页;不能一看到 hsprotect iframe 就开始按压,
+		// 否则会停在 locked 页不动。
+		if hasOutlookPrimaryAction(s) {
+			return "abuse_submit"
+		}
+		if hasOutlookHumanChallengeIframe(s) {
+			return "abuse_captcha"
+		}
+		return "abuse_submit"
+	}
+	if isOutlookRecoverableLockedPage(s) {
+		return "abuse_submit"
+	}
 	// 空文档一律算没加载完,**不能看 readyState**:微软登录页跳转过程中会先给出一个
 	// readyState 已经是 complete、但 DOM 里什么都没有的中间文档。skill 的判据带了
 	// `ready != complete`,靠开工前固定睡 6 秒盖过去;这里改成按 DOM 判定就不能再这么写,
@@ -154,6 +191,9 @@ func classifyOutlookLoginState(s domSnapshot) string {
 	}
 	if strings.Contains(href, "account.microsoft.com") && !hasInputOfType(s.Inputs, "password", "email") {
 		return "success"
+	}
+	if isOutlookStaySignedInPage(s) {
+		return "stay_signed_in"
 	}
 	if containsAnyString(all, "stay signed in", "stay signed-in", "reduce the number of times you are asked to sign in") {
 		return "stay_signed_in"
@@ -184,6 +224,91 @@ func classifyOutlookLoginState(s domSnapshot) string {
 		return "account_picker"
 	}
 	return "unknown"
+}
+
+func isOutlookAbusePage(s domSnapshot) bool {
+	return strings.Contains(strings.ToLower(s.Href), "account.live.com/abuse")
+}
+
+func isOutlookRecoverableLockedPage(s domSnapshot) bool {
+	// 兜底处理:有些区域/节点会在 login.live.com 上先渲染锁定页,再跳 account.live.com/Abuse。
+	// 这类页面只要还有非 close 的 submit,就应继续点下一步进入验证,不能按 problem 直接失败。
+	// 英文只作为兜底关键词;主路径仍优先用 account.live.com/Abuse URL 和 hsprotect iframe。
+	hay := strings.ToLower(s.Href + " " + s.Title + " " + s.BodyText)
+	if !containsAnyString(hay, "account has been locked", "your account has been locked", "temporarily blocked") {
+		return false
+	}
+	for _, button := range s.Buttons {
+		if button.Type == "submit" && !strings.EqualFold(button.ID, "close-button") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasOutlookHumanChallengeIframe(s domSnapshot) bool {
+	for _, iframe := range s.Iframes {
+		hay := strings.ToLower(iframe.Src + " " + iframe.ID + " " + iframe.Name + " " + iframe.Aria + " " + iframe.Text)
+		if strings.Contains(hay, "iframe.hsprotect.net") || strings.Contains(hay, "hsprotect") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasOutlookPrimaryAction(s domSnapshot) bool {
+	for _, button := range s.Buttons {
+		if strings.EqualFold(button.ID, "close-button") || strings.EqualFold(button.ID, "back-button") {
+			continue
+		}
+		// 微软登录/解锁页最稳定的是 type=submit。不同语言的文案不参与判断。
+		if strings.EqualFold(button.Type, "submit") {
+			return true
+		}
+	}
+	return false
+}
+
+func isOutlookPasskeyEnrollPage(s domSnapshot) bool {
+	href := strings.ToLower(s.Href)
+	if strings.Contains(href, "/interrupt/passkey") || strings.Contains(href, "/consumers/fido/create") {
+		return true
+	}
+	for _, input := range s.Inputs {
+		name := strings.ToLower(input.Name + " " + input.ID)
+		if containsAnyString(name, "fidoposturl", "authenticator", "transports", "aaguid", "credentialdevicetype", "postbackurl", "membername") {
+			return true
+		}
+	}
+	for _, button := range s.Buttons {
+		if strings.EqualFold(button.ID, "idBtn_Back") {
+			return true
+		}
+	}
+	return false
+}
+
+func isOutlookStaySignedInPage(s domSnapshot) bool {
+	hasLoginOptions := false
+	hasType28 := false
+	for _, input := range s.Inputs {
+		if strings.EqualFold(input.Name, "LoginOptions") || strings.EqualFold(input.ID, "LoginOptions") {
+			hasLoginOptions = true
+		}
+		if (strings.EqualFold(input.Name, "type") || strings.EqualFold(input.ID, "type")) && input.Value == "28" {
+			hasType28 = true
+		}
+	}
+	if !hasLoginOptions {
+		return false
+	}
+	visibleSubmit := 0
+	for _, button := range s.Buttons {
+		if button.Type == "submit" && !strings.EqualFold(button.ID, "close-button") {
+			visibleSubmit++
+		}
+	}
+	return hasType28 || visibleSubmit >= 2
 }
 
 func containsAnyString(haystack string, needles ...string) bool {
@@ -233,11 +358,15 @@ func hasEmailInput(inputs []domMeta) bool {
 // 「开工前的等待」没有沿用它的固定 6 秒,改成按 DOM 就绪度判定,见 waitReady。
 const (
 	outlookAutoTransitionTimeout = 35 * time.Second
-	outlookAutoMaxSteps          = 25
+	outlookAutoMaxSteps          = 80
 	outlookAutoMaxTabs           = 12
 	// waitReady 的轮询间隔与上限:页面就绪通常 1 秒内,给足 20 秒兜底冷启动/弱网。
 	outlookAutoReadyPoll    = 250 * time.Millisecond
 	outlookAutoReadyTimeout = 20 * time.Second
+	// 微软 account.live.com/Abuse 的人机验证是跨域 hsprotect iframe 内的按压控件。
+	// 主文档拿不到内部 button,只能根据 iframe 的 DOM 坐标模拟鼠标按住。
+	outlookAbuseHoldDuration = 12 * time.Second
+	outlookAbuseHoldMaxTries = 10
 )
 
 // outlookAutoMaxSameState 是「同一个状态连续出现多少次算推不动」。取 2 表示连续三次
@@ -253,6 +382,9 @@ var outlookStateLabels = map[string]string{
 	"password_choice": "选择验证方式",
 	"stay_signed_in":  "保持登录状态",
 	"account_picker":  "选择账号",
+	"abuse_submit":    "账号解锁确认",
+	"abuse_captcha":   "账号解锁人机验证",
+	"passkey_enroll":  "取消密钥/触控 ID 登录",
 	"unknown":         "未识别页面",
 }
 
@@ -349,6 +481,40 @@ func (a *outlookAutoLogin) findButtonExact(ctx context.Context, labels []string)
 	return a.findMeta(ctx, "buttonExact", labels)
 }
 
+func (a *outlookAutoLogin) findBySelector(ctx context.Context, selector string) *domMeta {
+	if err := a.page.Evaluate(ctx, outlookHelperJS, nil); err != nil {
+		return nil
+	}
+	encoded, err := json.Marshal(selector)
+	if err != nil {
+		return nil
+	}
+	var meta domMeta
+	if err := a.page.Evaluate(ctx, "window.__outlookLoginBot.bySelector("+string(encoded)+")", &meta); err != nil {
+		return nil
+	}
+	if meta.Tag == "" {
+		return nil
+	}
+	return &meta
+}
+
+func (a *outlookAutoLogin) findPrimarySubmit(ctx context.Context) *domMeta {
+	return a.findMeta(ctx, "primarySubmit", nil)
+}
+
+func (a *outlookAutoLogin) findStayYes(ctx context.Context) *domMeta {
+	return a.findMeta(ctx, "stayYes", nil)
+}
+
+func (a *outlookAutoLogin) findPasswordChoice(ctx context.Context) *domMeta {
+	return a.findMeta(ctx, "passwordChoice", nil)
+}
+
+func (a *outlookAutoLogin) findHoldIframe(ctx context.Context) *domMeta {
+	return a.findMeta(ctx, "holdIframe", nil)
+}
+
 func (a *outlookAutoLogin) findMeta(ctx context.Context, fn string, args []string) *domMeta {
 	if err := a.page.Evaluate(ctx, outlookHelperJS, nil); err != nil {
 		return nil
@@ -392,6 +558,158 @@ func (a *outlookAutoLogin) clickWithWait(ctx context.Context, meta domMeta, post
 	}
 	sleepJitter(ctx, postMinMS, postMaxMS)
 	return nil
+}
+
+func (a *outlookAutoLogin) pressAt(ctx context.Context, x, y float64, hold time.Duration) error {
+	if err := a.page.Mouse(ctx, "mouseMoved", x, y, "", 0); err != nil {
+		return err
+	}
+	sleepJitter(ctx, 120, 260)
+	if err := a.page.MouseButtons(ctx, "mousePressed", x, y, "left", 1, 1); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(hold)
+	lastX, lastY := x, y
+	for time.Now().Before(deadline) {
+		remaining := time.Until(deadline)
+		step := time.Duration(400+rand.Intn(500)) * time.Millisecond
+		if step > remaining {
+			step = remaining
+		}
+		if !sleepCtx(ctx, step) {
+			_ = a.page.MouseButtons(context.Background(), "mouseReleased", lastX, lastY, "left", 0, 1)
+			return ctx.Err()
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		// 长按期间做极小幅度移动,并持续带 buttons=1,比完全静止的 CDP 长按更接近真实手按住。
+		lastX = x + float64(rand.Intn(7)-3)
+		lastY = y + float64(rand.Intn(5)-2)
+		if err := a.page.MouseButtons(ctx, "mouseMoved", lastX, lastY, "", 1, 0); err != nil {
+			_ = a.page.MouseButtons(context.Background(), "mouseReleased", lastX, lastY, "left", 0, 1)
+			return err
+		}
+	}
+	if err := a.page.MouseButtons(ctx, "mouseReleased", lastX, lastY, "left", 0, 1); err != nil {
+		return err
+	}
+	sleepJitter(ctx, 500, 900)
+	return nil
+}
+
+func (a *outlookAutoLogin) pressHumanChallenge(ctx context.Context, attempt int) error {
+	if x, y, ok := a.findHumanChallengeButtonPoint(ctx); ok {
+		return a.pressAt(ctx, x, y, outlookAbuseHoldDuration)
+	}
+	meta := a.findHoldIframe(ctx)
+	if meta == nil {
+		return errors.New("找不到 hsprotect 验证 iframe")
+	}
+	// 兜底:无法读取跨域 iframe 内部 DOM 时,优先按 iframe 自身 DOM 中心。
+	// 日志里 meta.X/meta.Y 已经是 iframe 的中心点;旧版按 Top+0.82*Height 太靠下,
+	// 容易落到按钮下沿。重试时在 iframe 内换几个结构化候选点,避免 10 次都按同一个错点。
+	points := []struct{ rx, ry float64 }{
+		// hsprotect iframe 左侧是 accessibility challenge 圆形图标,鼠标落上去会弹 tooltip,
+		// 并不会触发按压验证。真正的 Press-and-hold 长按钮在 iframe 右侧主体区域,
+		// 所以 fallback 优先按右侧 2/3 位置,避免按到左侧无障碍图标。
+		{0.67, 0.50},
+		{0.72, 0.50},
+		{0.62, 0.50},
+		{0.78, 0.50},
+		{0.67, 0.45},
+		{0.67, 0.55},
+		{0.58, 0.50},
+	}
+	p := points[(attempt-1)%len(points)]
+	x := meta.Left + meta.Width*p.rx
+	y := meta.Top + meta.Height*p.ry
+	if meta.Width <= 0 || meta.Height <= 0 {
+		x, y = meta.X, meta.Y
+	}
+	return a.pressAt(ctx, x, y, outlookAbuseHoldDuration)
+}
+
+func (a *outlookAutoLogin) findHumanChallengeButtonPoint(ctx context.Context) (float64, float64, bool) {
+	// Chrome 对 OOPIF/cross-origin iframe 通常会暴露独立 target。能 attach 进去时,
+	// 直接在 hsprotect 文档内部找 button/[role=button],坐标是真正按压按钮中心。
+	if a.session == nil {
+		return 0, 0, false
+	}
+	targets, err := a.session.Targets(ctx)
+	if err != nil {
+		return 0, 0, false
+	}
+	for _, target := range targets {
+		if !strings.Contains(strings.ToLower(target.URL), "iframe.hsprotect.net") {
+			continue
+		}
+		page, err := a.session.AttachPage(ctx, target.TargetID)
+		if err != nil {
+			continue
+		}
+		var meta domMeta
+		expr := `(() => {
+  const vis = e => !!e && !e.disabled && getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0;
+  const nodes = [...document.querySelectorAll('button,input[type=button],input[type=submit],[role=button]')].filter(vis);
+  const scored = nodes.map(e => ({e, r:e.getBoundingClientRect()})).filter(x => x.r.width >= 80 && x.r.height >= 24).sort((a,b) => (b.r.width*b.r.height - a.r.width*a.r.height) || (b.r.top - a.r.top));
+  const e = scored.length ? scored[0].e : nodes[0];
+  if (!e) return null;
+  const r = e.getBoundingClientRect();
+  return {tag:e.tagName.toLowerCase(), id:e.id||'', name:e.getAttribute('name')||'', type:e.getAttribute('type')||'', role:e.getAttribute('role')||'', aria:e.getAttribute('aria-label')||'', text:(e.innerText||e.value||e.getAttribute('aria-label')||'').trim().slice(0,200), x:r.left+r.width/2, y:r.top+r.height/2, left:r.left, top:r.top, width:r.width, height:r.height, visible:true};
+})()`
+		if err := page.Evaluate(ctx, expr, &meta); err == nil && meta.Tag != "" {
+			// OOPIF target 内坐标是该 iframe viewport 坐标;Input.dispatchMouseEvent 要页面根坐标,
+			// 所以加上主页面 iframe 外框左上角。
+			if frame := a.findHoldIframe(ctx); frame != nil {
+				return frame.Left + meta.X, frame.Top + meta.Y, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func (a *outlookAutoLogin) cancelPasskeyEnroll(ctx context.Context) bool {
+	// 先用 Escape 处理 Chrome/WebAuthn 原生弹层(触控 ID 登录、保存到钥匙串/通行密钥位置)。
+	_ = a.page.BringToFront(ctx)
+	for i := 0; i < 2; i++ {
+		_ = a.page.Key(ctx, "keyDown", "Escape", "Escape", 0)
+		_ = a.page.Key(ctx, "keyUp", "Escape", "Escape", 0)
+		sleepJitter(ctx, 180, 320)
+	}
+	// Chrome/macOS 的 WebAuthn/触控 ID sheet 是浏览器原生弹层,页面 DOM 看不到。
+	// 它固定覆盖在页面中间,右上角有取消按钮；这里按当前窗口布局点右上取消区域,
+	// 作为 Escape 不生效时的真人鼠标兜底。
+	_ = a.clickNativePasskeyCancel(ctx)
+	// 再点页面里的结构化取消按钮。优先用稳定 id,其次用非语言的 back input/button。
+	for _, selector := range []string{"#idBtn_Back", "input#idBtn_Back", "input[type=button]", "button[type=button]"} {
+		if meta := a.findBySelector(ctx, selector); meta != nil {
+			_ = a.click(ctx, *meta)
+			return true
+		}
+	}
+	return true
+}
+
+func (a *outlookAutoLogin) clickNativePasskeyCancel(ctx context.Context) error {
+	var vp struct {
+		W float64 `json:"w"`
+		H float64 `json:"h"`
+	}
+	if err := a.page.Evaluate(ctx, `(() => ({w: window.innerWidth || 1120, h: window.innerHeight || 860}))()`, &vp); err != nil {
+		return err
+	}
+	if vp.W <= 0 {
+		vp.W = 1120
+	}
+	if vp.H <= 0 {
+		vp.H = 860
+	}
+	// 依据 macOS/Chrome passkey sheet 的布局:弹层宽约 520px,位于页面中心,
+	// 取消按钮在弹层右上角。按窗口中心推算其中心点,不依赖任何语言文字。
+	x := vp.W/2 + 235
+	y := vp.H/2 - 205
+	return a.clickWithWait(ctx, domMeta{X: x, Y: y}, 180, 320)
 }
 
 // waitReady 用 DOM 就绪度代替固定等待:每 250ms 拍一次快照,直到 readyState=complete
@@ -539,11 +857,9 @@ func (a *outlookAutoLogin) jsClickExact(ctx context.Context, labels []string) bo
 	return true
 }
 
-// activate 三级降级地激活一个按钮:JS 点击 → 键盘激活 → 鼠标事件。
+// activate 降级地激活一个按钮:键盘激活 → 鼠标事件。常规流程不使用 JS click,
+// 保持所有操作都是页面可接收的键盘/鼠标输入事件。
 func (a *outlookAutoLogin) activate(ctx context.Context, labels []string, patterns []string) bool {
-	if a.jsClickExact(ctx, labels) {
-		return true
-	}
 	if a.keyboardActivate(ctx, labels) {
 		return true
 	}
@@ -571,9 +887,17 @@ func (a *outlookAutoLogin) clickAndWaitChange(ctx context.Context, oldState stri
 
 // waitStateChange 每 1.2s 拍一次快照,直到状态与 oldState 不同或命中终态。
 func (a *outlookAutoLogin) waitStateChange(ctx context.Context, oldState string, timeout time.Duration) (string, bool) {
+	return a.waitStateChangeEvery(ctx, oldState, timeout, 1200*time.Millisecond)
+}
+
+func (a *outlookAutoLogin) waitStateChangeFast(ctx context.Context, oldState string, timeout time.Duration) (string, bool) {
+	return a.waitStateChangeEvery(ctx, oldState, timeout, 250*time.Millisecond)
+}
+
+func (a *outlookAutoLogin) waitStateChangeEvery(ctx context.Context, oldState string, timeout, interval time.Duration) (string, bool) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if !sleepCtx(ctx, 1200*time.Millisecond) {
+		if !sleepCtx(ctx, interval) {
 			return oldState, false
 		}
 		snap, err := a.snapshot(ctx)
@@ -590,7 +914,7 @@ func (a *outlookAutoLogin) waitStateChange(ctx context.Context, oldState string,
 
 func isOutlookTerminalState(state string) bool {
 	switch state {
-	case "success", "problem", "captcha", "mfa_or_protection", "password_choice":
+	case "success", "problem", "mfa_or_protection", "password_choice":
 		return true
 	}
 	return false
@@ -606,6 +930,9 @@ func (a *outlookAutoLogin) Run(ctx context.Context) outlookAutoResult {
 	}
 	state := ""
 	repeats := 0
+	abuseSubmitTries := 0
+	abuseHoldTries := 0
+	passkeyCancelTries := 0
 	for step := 1; step <= outlookAutoMaxSteps; step++ {
 		if ctx.Err() != nil {
 			return outlookAutoResult{State: "cancelled", Fatal: true, Message: "已取消"}
@@ -630,7 +957,7 @@ func (a *outlookAutoLogin) Run(ctx context.Context) outlookAutoResult {
 		}
 		state = next
 		// 同一个状态反复出现说明操作没被页面接受,再走下去只是把每步的转场超时耗满。
-		if repeats >= outlookAutoMaxSameState && !isOutlookTerminalState(state) {
+		if repeats >= outlookAutoMaxSameState && !isOutlookTerminalState(state) && state != "abuse_submit" && state != "abuse_captcha" && state != "passkey_enroll" {
 			return a.stuckResult(state, snap)
 		}
 		switch state {
@@ -641,6 +968,43 @@ func (a *outlookAutoLogin) Run(ctx context.Context) outlookAutoResult {
 			}
 		case "success":
 			return outlookAutoResult{State: state, Message: "自动登录成功"}
+		case "abuse_submit":
+			abuseSubmitTries++
+			if abuseSubmitTries > 10 {
+				return outlookAutoResult{State: state, Fatal: true, Message: "账号解锁确认页点击 10 次仍未进入下一步"}
+			}
+			a.note("检测到账号解锁确认页，正在继续解锁…")
+			if meta := a.findPrimarySubmit(ctx); meta != nil {
+				_ = a.click(ctx, *meta)
+				// 有些 Fluent 按钮鼠标事件偶发不触发提交,补一次 Enter,仍然是键盘事件。
+				_ = a.page.Key(ctx, "keyDown", "Enter", "Enter", 0)
+				_ = a.page.Key(ctx, "keyUp", "Enter", "Enter", 0)
+			} else {
+				_ = a.page.Key(ctx, "keyDown", "Enter", "Enter", 0)
+				_ = a.page.Key(ctx, "keyUp", "Enter", "Enter", 0)
+			}
+			_, _ = a.waitStateChangeFast(ctx, state, 2*time.Second)
+		case "abuse_captcha":
+			abuseHoldTries++
+			if abuseHoldTries > outlookAbuseHoldMaxTries {
+				return outlookAutoResult{State: state, Fatal: true,
+					Message: fmt.Sprintf("账号解锁人机验证按压 %d 次仍未通过", outlookAbuseHoldMaxTries)}
+			}
+			a.note("账号解锁人机验证：第 %d/%d 次按压 %s…", abuseHoldTries, outlookAbuseHoldMaxTries, outlookAbuseHoldDuration)
+			if err := a.pressHumanChallenge(ctx, abuseHoldTries); err != nil {
+				return outlookAutoResult{State: state, Fatal: true, Message: "账号解锁人机验证按压失败：" + err.Error()}
+			}
+			_, _ = a.waitStateChangeFast(ctx, state, 1*time.Second)
+		case "passkey_enroll":
+			passkeyCancelTries++
+			if passkeyCancelTries > 4 {
+				return outlookAutoResult{State: state, Fatal: true, Message: "密钥/触控 ID 登录提示取消多次后仍未关闭"}
+			}
+			a.note("正在取消密钥/触控 ID 登录提示…")
+			if !a.cancelPasskeyEnroll(ctx) {
+				return outlookAutoResult{State: state, NeedsHuman: true, Message: "密钥/触控 ID 登录提示无法自动取消，请在窗口里点取消"}
+			}
+			_, _ = a.waitStateChangeFast(ctx, state, 1200*time.Millisecond)
 		case "problem":
 			return outlookAutoResult{State: state, Fatal: true,
 				Message: "登录被拒绝：" + outlookProblemReason(snap)}
@@ -652,9 +1016,8 @@ func (a *outlookAutoLogin) Run(ctx context.Context) outlookAutoResult {
 				Message: "需要账号验证（验证码 / 两步验证），请在 Chrome 窗口里完成，完成后会自动继续"}
 		case "password_choice":
 			a.note("正在切换到密码登录…")
-			if a.keyboardActivate(ctx, []string{"Use your password"}) ||
-				a.jsClickExact(ctx, []string{"Use your password"}) {
-				sleepJitter(ctx, 1500, 1500)
+			if meta := a.findPasswordChoice(ctx); meta != nil {
+				_ = a.click(ctx, *meta)
 				continue
 			}
 			if meta := a.findButton(ctx, []string{"use your password"}); meta != nil {
@@ -676,7 +1039,10 @@ func (a *outlookAutoLogin) Run(ctx context.Context) outlookAutoResult {
 				return outlookAutoResult{State: state, NeedsHuman: true,
 					Message: "邮箱没能填进输入框（找不到或被页面拦截），请在窗口里手动继续"}
 			}
-			if next := a.clickAndWaitChange(ctx, "email", []string{"Next"}, []string{"next"}); next == "email" {
+			if meta := a.findPrimarySubmit(ctx); meta != nil {
+				_ = a.click(ctx, *meta)
+				_, _ = a.waitStateChange(ctx, "email", outlookAutoTransitionTimeout)
+			} else if next := a.clickAndWaitChange(ctx, "email", []string{"Next"}, []string{"next"}); next == "email" {
 				a.clickAndWaitChange(ctx, "email", []string{"Next"}, []string{"next"})
 			}
 		case "password":
@@ -685,16 +1051,23 @@ func (a *outlookAutoLogin) Run(ctx context.Context) outlookAutoResult {
 				return outlookAutoResult{State: state, NeedsHuman: true,
 					Message: "密码没能填进输入框（找不到或被页面拦截），已停在这一步没有提交，请在窗口里手动继续"}
 			}
-			a.clickAndWaitChange(ctx, "password", []string{"Sign in", "Next"}, []string{"sign in", "next", "continue"})
+			if meta := a.findPrimarySubmit(ctx); meta != nil {
+				_ = a.click(ctx, *meta)
+				_, _ = a.waitStateChange(ctx, "password", outlookAutoTransitionTimeout)
+			} else {
+				a.clickAndWaitChange(ctx, "password", []string{"Sign in", "Next"}, []string{"sign in", "next", "continue"})
+			}
 		case "stay_signed_in":
 			// 默认选 Yes:隔离 profile 要保住登录会话,cookie 才会持久化落盘,
 			// 后续的静默刷新完全依赖这份 cookie。
 			a.note("正在确认保持登录状态…")
-			if !a.activate(ctx, []string{"Yes"}, []string{"yes"}) {
+			if meta := a.findStayYes(ctx); meta != nil {
+				_ = a.click(ctx, *meta)
+			} else if !a.activate(ctx, []string{"Yes"}, []string{"yes"}) {
 				return outlookAutoResult{State: state, NeedsHuman: true,
 					Message: "「保持登录状态」页无法自动确认，请在窗口里手动继续"}
 			}
-			if next, ok := a.waitStateChange(ctx, "stay_signed_in", outlookAutoTransitionTimeout); ok && next == "success" {
+			if next, ok := a.waitStateChange(ctx, "stay_signed_in", 8*time.Second); ok && next == "success" {
 				return outlookAutoResult{State: "success", Message: "自动登录成功"}
 			}
 		default: // unknown

@@ -249,12 +249,19 @@ func launchGPTChrome(ctx context.Context, startURL string) (*gptChrome, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := writeChromeAutomationPrefs(profile); err != nil {
+		_ = os.RemoveAll(profile)
+		return nil, err
+	}
 	// 与 skill 的启动参数一致(不加 AutomationControlled 之类会弹横幅/被检测的标志)。
 	cmd := exec.Command(binary,
 		"--user-data-dir="+profile,
 		"--no-first-run",
+		"--no-default-browser-check",
 		"--disable-sync",
 		"--disable-default-apps",
+		"--disable-save-password-bubble",
+		"--disable-features=PasswordManagerOnboarding,PasswordLeakDetection,AutofillEnableAccountWalletStorage,AutofillServerCommunication",
 		"--remote-allow-origins=*",
 		"--proxy-server="+scopedLocalProxyURL,
 		fmt.Sprintf("--remote-debugging-port=%d", port),

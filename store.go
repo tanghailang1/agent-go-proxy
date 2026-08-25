@@ -142,6 +142,7 @@ type XAIAccount struct {
 	ID             int64     `json:"id"`
 	Name           string    `json:"name"`
 	Email          string    `json:"email"`
+	Password       string    `json:"password,omitempty"`
 	AccountID      string    `json:"account_id"`
 	AuthMode       string    `json:"auth_mode"`
 	Scope          string    `json:"scope"`
@@ -604,6 +605,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			id BIGINT AUTO_INCREMENT PRIMARY KEY,
 			name VARCHAR(128) NOT NULL DEFAULT '',
 			email VARCHAR(320) NOT NULL DEFAULT '',
+			password VARCHAR(512) NOT NULL DEFAULT '',
 			account_id VARCHAR(128) NOT NULL,
 			auth_mode VARCHAR(64) NOT NULL DEFAULT '',
 			scope VARCHAR(512) NOT NULL DEFAULT '',
@@ -757,6 +759,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.ensureColumn(ctx, "xai_accounts", "status_json", "LONGTEXT NOT NULL AFTER token_expires_at"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn(ctx, "xai_accounts", "password", "VARCHAR(512) NOT NULL DEFAULT '' AFTER email"); err != nil {
+		return err
+	}
 	if err := s.ensureColumn(ctx, "xai_accounts", "status_error", "TEXT NOT NULL AFTER status_json"); err != nil {
 		return err
 	}
@@ -833,6 +838,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := s.ensureColumn(ctx, "outlook_login_tokens", "registered_gpt_account", "TINYINT(1) NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "outlook_login_tokens", "registered_grok_account", "TINYINT(1) NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
 	return nil
@@ -1311,7 +1319,7 @@ func (s *Store) UpsertOpenAIAccount(ctx context.Context, account OpenAIAccount) 
 }
 
 func (s *Store) ListXAIAccounts(ctx context.Context) ([]XAIAccount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,email,account_id,auth_mode,scope,'',token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,enabled,created_at,updated_at FROM xai_accounts ORDER BY created_at DESC, id DESC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,email,password,account_id,auth_mode,scope,'',token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,enabled,created_at,updated_at FROM xai_accounts ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1321,7 +1329,7 @@ func (s *Store) ListXAIAccounts(ctx context.Context) ([]XAIAccount, error) {
 		var a XAIAccount
 		var expiresAt, statusAt, modelsAt sql.NullTime
 		var statusRaw, modelsRaw string
-		if err := rows.Scan(&a.ID, &a.Name, &a.Email, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.Enabled, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Email, &a.Password, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.Enabled, &a.CreatedAt, &a.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if expiresAt.Valid {
@@ -1357,15 +1365,44 @@ func (s *Store) UpsertXAIAccount(ctx context.Context, account XAIAccount) (int64
 	if len(account.Email) > 320 {
 		return 0, errors.New("XAI 账号邮箱过长")
 	}
+	if len(account.Password) > 512 {
+		return 0, errors.New("XAI 账号密码过长")
+	}
 	if account.AccountID == "" {
 		return 0, errors.New("XAI account_id 为空")
 	}
 	now := time.Now()
+	// 如果这个邮箱先通过 OUTLOOK 页「注册 Grok」写入了占位账号(email_signup),
+	// 后续再用 XAI 菜单完成真正 CLI/OIDC 登录时,复用原行并补齐真实 user_id/auth_json,
+	// 避免同一邮箱在 XAI 菜单出现两条记录。
+	if strings.TrimSpace(account.Email) != "" && account.AuthMode != "email_signup" {
+		var existingID int64
+		err := s.db.QueryRowContext(ctx, `SELECT id FROM xai_accounts
+			WHERE email=? AND auth_mode='email_signup' ORDER BY id LIMIT 1`, account.Email).Scan(&existingID)
+		if err == nil {
+			res, err := s.db.ExecContext(ctx, `UPDATE xai_accounts SET
+				name=IF(?='', name, ?), email=?, password=IF(?='', password, ?),
+				account_id=?, auth_mode=?, scope=?, auth_json=?, token_expires_at=?,
+				available=1, enabled=1, refresh_error=NULL, updated_at=?
+				WHERE id=?`,
+				account.Name, account.Name, account.Email, account.Password, account.Password,
+				account.AccountID, account.AuthMode, account.Scope, account.AuthJSON, xaiNullableTime(account.TokenExpiresAt),
+				now, existingID)
+			if err != nil {
+				return 0, err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				return existingID, nil
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
+		}
+	}
 	res, err := s.db.ExecContext(ctx, `INSERT INTO xai_accounts
-		(name,email,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,models_json,available,enabled,created_at,updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON DUPLICATE KEY UPDATE name=VALUES(name),email=VALUES(email),auth_mode=VALUES(auth_mode),scope=VALUES(scope),auth_json=VALUES(auth_json),token_expires_at=VALUES(token_expires_at),available=1,refresh_error=NULL,updated_at=VALUES(updated_at)`,
-		account.Name, account.Email, account.AccountID, account.AuthMode, account.Scope, account.AuthJSON, xaiNullableTime(account.TokenExpiresAt), "", "", "", true, true, now, now)
+		(name,email,password,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,models_json,available,enabled,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON DUPLICATE KEY UPDATE name=VALUES(name),email=VALUES(email),password=IF(VALUES(password)='',password,VALUES(password)),auth_mode=VALUES(auth_mode),scope=VALUES(scope),auth_json=VALUES(auth_json),token_expires_at=VALUES(token_expires_at),available=1,refresh_error=NULL,updated_at=VALUES(updated_at)`,
+		account.Name, account.Email, account.Password, account.AccountID, account.AuthMode, account.Scope, account.AuthJSON, xaiNullableTime(account.TokenExpiresAt), "", "", "", true, true, now, now)
 	if err != nil {
 		return 0, err
 	}
@@ -1376,11 +1413,59 @@ func (s *Store) UpsertXAIAccount(ctx context.Context, account XAIAccount) (int64
 	return id, nil
 }
 
+// SaveRegisteredXAIAccount 保存 OUTLOOK 页自动注册 Grok 成功后的占位账号。
+// 这时只有邮箱/密码和 Web 侧注册结果,还没有 Grok CLI/OIDC auth.key,所以 available=false,
+// 不参与 API Key 直连调度；之后 XAI 菜单真实登录会复用同邮箱占位行补齐凭证。
+func (s *Store) SaveRegisteredXAIAccount(ctx context.Context, email, password, displayName string) (int64, error) {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return 0, errors.New("XAI 邮箱不能为空")
+	}
+	if len(email) > 320 {
+		return 0, errors.New("XAI 账号邮箱过长")
+	}
+	if len(password) > 512 {
+		return 0, errors.New("XAI 账号密码过长")
+	}
+	displayName = strings.TrimSpace(displayName)
+	if len(displayName) > 128 {
+		displayName = displayName[:128]
+	}
+	if displayName == "" {
+		displayName = email
+	}
+	authJSON, _ := json.Marshal(map[string]any{
+		"grok_home": "",
+		"scope":     "",
+		"auth": map[string]any{
+			"key":        "",
+			"auth_mode":  "email_signup",
+			"user_id":    email,
+			"email":      email,
+			"expires_at": nil,
+		},
+	})
+	now := time.Now()
+	res, err := s.db.ExecContext(ctx, `INSERT INTO xai_accounts
+		(name,email,password,account_id,auth_mode,scope,auth_json,status_json,status_error,refresh_error,models_json,available,enabled,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON DUPLICATE KEY UPDATE name=VALUES(name),email=VALUES(email),password=VALUES(password),auth_mode=VALUES(auth_mode),auth_json=VALUES(auth_json),available=0,enabled=1,refresh_error=VALUES(refresh_error),updated_at=VALUES(updated_at)`,
+		displayName, email, password, email, "email_signup", "", string(authJSON), "", "", "注册成功，尚未完成 Grok CLI 登录", "", false, true, now, now)
+	if err != nil {
+		return 0, err
+	}
+	id, _ := res.LastInsertId()
+	if id == 0 {
+		_ = s.db.QueryRowContext(ctx, `SELECT id FROM xai_accounts WHERE account_id=?`, email).Scan(&id)
+	}
+	return id, nil
+}
+
 func (s *Store) GetXAIAccount(ctx context.Context, id int64) (XAIAccount, error) {
 	var a XAIAccount
 	var expiresAt, statusAt, modelsAt sql.NullTime
 	var statusRaw, modelsRaw string
-	err := s.db.QueryRowContext(ctx, `SELECT id,name,email,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,enabled,created_at,updated_at FROM xai_accounts WHERE id=?`, id).Scan(&a.ID, &a.Name, &a.Email, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.Enabled, &a.CreatedAt, &a.UpdatedAt)
+	err := s.db.QueryRowContext(ctx, `SELECT id,name,email,password,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,enabled,created_at,updated_at FROM xai_accounts WHERE id=?`, id).Scan(&a.ID, &a.Name, &a.Email, &a.Password, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.Enabled, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		return XAIAccount{}, err
 	}
@@ -1410,7 +1495,7 @@ func (s *Store) GetXAIAccount(ctx context.Context, id int64) (XAIAccount, error)
 
 // EnabledXAIAccountsForProxy 返回所有启用的 XAI/Grok 账号(含 AuthJSON),供 API Key XAI 直连路径使用。
 func (s *Store) EnabledXAIAccountsForProxy(ctx context.Context) ([]XAIAccount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,email,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,enabled,created_at,updated_at FROM xai_accounts WHERE enabled=1 AND available=1 AND (refresh_error IS NULL OR refresh_error='') ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,email,password,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,enabled,created_at,updated_at FROM xai_accounts WHERE enabled=1 AND available=1 AND (refresh_error IS NULL OR refresh_error='') ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1420,7 +1505,7 @@ func (s *Store) EnabledXAIAccountsForProxy(ctx context.Context) ([]XAIAccount, e
 		var a XAIAccount
 		var expiresAt, statusAt, modelsAt sql.NullTime
 		var statusRaw, modelsRaw string
-		if err := rows.Scan(&a.ID, &a.Name, &a.Email, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.Enabled, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Email, &a.Password, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.Enabled, &a.CreatedAt, &a.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if expiresAt.Valid {
@@ -2957,8 +3042,12 @@ type OutlookAccount struct {
 	HasCodexAccount bool `json:"has_codex_account"`
 	// HasGPTAccount 保留给旧前端/旧调用方兼容,含义同 HasCodexAccount。
 	HasGPTAccount bool `json:"has_gpt_account"`
+	// HasGrokAccount 表示这个 Outlook 邮箱是否已经在 XAI/Grok 菜单里有账号记录。
+	HasGrokAccount bool `json:"has_grok_account"`
 	// RegisteredGPTAccount 是「是否已完成 ChatGPT 注册」标记,不在页面展示,只控制注册按钮。
 	RegisteredGPTAccount bool `json:"registered_gpt_account"`
+	// RegisteredGrokAccount 是「是否已完成 Grok 邮箱注册」标记,不在页面展示,只控制注册按钮。
+	RegisteredGrokAccount bool `json:"registered_grok_account"`
 	// HasPassword 表示这行存了明文登录密码。只返回「有没有」,不返回密码本身,
 	// 供页面决定行内「登录」按钮能不能点(自动登录需要密码)。
 	HasPassword bool `json:"has_password"`
@@ -2973,9 +3062,10 @@ func (s *Store) ListOutlookAccounts(ctx context.Context) ([]OutlookAccount, erro
 		COALESCE(t.expires_in,0), COALESCE(t.refresh_token_expires_in,0), COALESCE(t.cookie_count,0),
 		t.token_issued_at, t.access_token_expires_at, t.refresh_token_expires_at,
 		COALESCE(t.last_refresh_status,''), COALESCE(t.last_refresh_error,''), t.created_at, t.updated_at,
-		t.has_gpt_account, t.registered_gpt_account,
+		t.has_gpt_account, t.registered_gpt_account, t.registered_grok_account,
 		CASE WHEN t.has_gpt_account=1 THEN 1
 			ELSE EXISTS(SELECT 1 FROM openai_accounts oa WHERE oa.email = t.email AND oa.email <> '') END,
+		EXISTS(SELECT 1 FROM xai_accounts xa WHERE xa.email = t.email AND xa.email <> '' AND xa.auth_mode <> 'email_signup'),
 		CHAR_LENGTH(COALESCE(t.password,'')) > 0
 		FROM outlook_login_tokens t ORDER BY t.created_at DESC, t.id DESC`)
 	if err != nil {
@@ -2988,17 +3078,19 @@ func (s *Store) ListOutlookAccounts(ctx context.Context) ([]OutlookAccount, erro
 	for rows.Next() {
 		var a OutlookAccount
 		var issuedAt, accessExp, refreshExp sql.NullTime
-		var storedCodex, storedRegistered, hasCodex, hasPassword int64
+		var storedCodex, storedRegistered, storedGrokRegistered, hasCodex, hasGrok, hasPassword int64
 		if err := rows.Scan(&a.ID, &a.Email, &a.DisplayName, &a.Tags, &a.TenantID, &a.Scope,
 			&a.TokenType, &a.AccessTokenLen, &a.RefreshTokenLen,
 			&a.ExpiresIn, &a.RefreshTokenExpiresIn, &a.CookieCount,
 			&issuedAt, &accessExp, &refreshExp,
-			&a.LastRefreshStatus, &a.LastRefreshError, &a.CreatedAt, &a.UpdatedAt, &storedCodex, &storedRegistered, &hasCodex, &hasPassword); err != nil {
+			&a.LastRefreshStatus, &a.LastRefreshError, &a.CreatedAt, &a.UpdatedAt, &storedCodex, &storedRegistered, &storedGrokRegistered, &hasCodex, &hasGrok, &hasPassword); err != nil {
 			return nil, err
 		}
 		a.HasCodexAccount = hasCodex != 0
 		a.HasGPTAccount = a.HasCodexAccount
+		a.HasGrokAccount = hasGrok != 0
 		a.RegisteredGPTAccount = storedRegistered != 0 || a.HasCodexAccount
+		a.RegisteredGrokAccount = storedGrokRegistered != 0
 		a.HasPassword = hasPassword != 0
 		if storedCodex == 0 && a.HasCodexAccount {
 			codexBackfill = append(codexBackfill, a.ID)
@@ -3073,6 +3165,16 @@ func (s *Store) MarkOutlookRegisteredGPTByEmail(ctx context.Context, email strin
 	return err
 }
 
+// MarkOutlookRegisteredGrokByEmail 按邮箱标记为“已注册 Grok”。
+func (s *Store) MarkOutlookRegisteredGrokByEmail(ctx context.Context, email string) error {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE outlook_login_tokens SET registered_grok_account=1, updated_at=updated_at WHERE email=?`, email)
+	return err
+}
+
 // ListOutlookRefreshableIDs 列出「有 access token」的账号主键,供一键刷新全部 Token 用。
 // 顺序与列表页一致(最近创建在前),便于前端进度和页面顺序对得上。
 func (s *Store) ListOutlookRefreshableIDs(ctx context.Context) ([]int64, error) {
@@ -3106,7 +3208,8 @@ func (s *Store) GetOutlookAccountByID(ctx context.Context, id int64) (OutlookAcc
 		COALESCE(token_type,''), COALESCE(CHAR_LENGTH(access_token),0), COALESCE(CHAR_LENGTH(refresh_token),0),
 		COALESCE(expires_in,0), COALESCE(refresh_token_expires_in,0), COALESCE(cookie_count,0),
 		token_issued_at, access_token_expires_at, refresh_token_expires_at,
-		COALESCE(last_refresh_status,''), COALESCE(last_refresh_error,''), created_at, updated_at, has_gpt_account, registered_gpt_account,
+		COALESCE(last_refresh_status,''), COALESCE(last_refresh_error,''), created_at, updated_at, has_gpt_account, registered_gpt_account, registered_grok_account,
+		EXISTS(SELECT 1 FROM xai_accounts xa WHERE xa.email = outlook_login_tokens.email AND xa.email <> '' AND xa.auth_mode <> 'email_signup'),
 		CHAR_LENGTH(COALESCE(password,'')) > 0
 		FROM outlook_login_tokens WHERE id=?`, id)
 	if err != nil {
@@ -3121,17 +3224,19 @@ func (s *Store) GetOutlookAccountByID(ctx context.Context, id int64) (OutlookAcc
 	}
 	var a OutlookAccount
 	var issuedAt, accessExp, refreshExp sql.NullTime
-	var hasCodex, registeredGPT, hasPassword int64
+	var hasCodex, registeredGPT, registeredGrok, hasGrok, hasPassword int64
 	if err := rows.Scan(&a.ID, &a.Email, &a.DisplayName, &a.Tags, &a.TenantID, &a.Scope,
 		&a.TokenType, &a.AccessTokenLen, &a.RefreshTokenLen,
 		&a.ExpiresIn, &a.RefreshTokenExpiresIn, &a.CookieCount,
 		&issuedAt, &accessExp, &refreshExp,
-		&a.LastRefreshStatus, &a.LastRefreshError, &a.CreatedAt, &a.UpdatedAt, &hasCodex, &registeredGPT, &hasPassword); err != nil {
+		&a.LastRefreshStatus, &a.LastRefreshError, &a.CreatedAt, &a.UpdatedAt, &hasCodex, &registeredGPT, &registeredGrok, &hasGrok, &hasPassword); err != nil {
 		return OutlookAccount{}, err
 	}
 	a.HasCodexAccount = hasCodex != 0
 	a.HasGPTAccount = a.HasCodexAccount
+	a.HasGrokAccount = hasGrok != 0
 	a.RegisteredGPTAccount = registeredGPT != 0 || a.HasCodexAccount
+	a.RegisteredGrokAccount = registeredGrok != 0
 	a.HasPassword = hasPassword != 0
 	if issuedAt.Valid {
 		a.TokenIssuedAt = issuedAt.Time

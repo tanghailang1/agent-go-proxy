@@ -54,6 +54,8 @@ no_proxy=127.0.0.1,localhost \
 
 ## 多 Provider 支持
 
+除了官方 Codex / Claude 上游，代理还能把**同一条 Codex CLI（OpenAI Responses）请求**按命中的 API Key `provider` 分流到 **Grok（XAI）** 和 **Gemini（Antigravity）** 两家第三方账号直连，见「XAI / Grok 接入」「GEMINI / Antigravity 接入」「API Key 直连」。`inspect.go` 的 provider 常量除 `codex`/`claude` 外新增 `xai`/`gemini`，落库时据此把 trace/`token_usages` 标成对应来源（`providerLabel`：Grok/Gemini）。以下 Codex/Claude 双 provider 解析逻辑不受影响：
+
 代理同时接受 Codex 和 Claude 请求，靠 `detectProvider`（main.go）按请求区分，互不影响：
 
 - 判定优先级：路径含 `/messages` 或 `/v1/complete` → Claude；含 `/responses` 或 `/chat/completions` → Codex；再看请求头 `Anthropic-Version` / `X-Api-Key`、`User-Agent` 含 `claude`；都不命中默认回落 Codex。
@@ -90,14 +92,16 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8080 claude
 
 ## 左侧菜单、路由页与链式代理页
 
-Web 页面左侧有侧边栏菜单，六项：
+Web 页面左侧有侧边栏菜单，八项：
 
 - `Dashboard`：原会话列表页（`/`）。
 - `路由`：第三方 API 配置页（`/routes`）。
 - `链式代理`：按顺序组合多个路由的配置页（`/chains`）。
 - `OPENAI`：通过 Codex Bridge 登录和管理 GPT 账号（`/openai`）。
-- `OUTLOOK`：登录 Outlook 邮箱（顶部按钮手动登录 / 行内按钮自动登录）、管理账号、刷新其 Token、读邮件取验证码（`/outlook`，`outlook_web.go`），见「OUTLOOK 邮箱账号」。
-- `API Key`：管理直连用的 API Key（`/api-keys`，`apikeys_web.go`）。
+- `XAI`：登录和管理 Grok 账号（`/xai`，`xai_web.go`），见「XAI / Grok 接入」。
+- `GEMINI`：登录和管理 Gemini/Antigravity 账号（`/gemini`，`gemini_web.go`），见「GEMINI / Antigravity 接入」。
+- `OUTLOOK`：登录 Outlook 邮箱（顶部按钮手动登录 / 行内按钮自动登录）、管理账号、刷新其 Token、读邮件取验证码（`/outlook`，`outlook_web.go`），见「OUTLOOK 邮箱账号」。行内操作还有「注册 Grok」，见「XAI / Grok 接入」。
+- `API Key`：管理直连用的 API Key（`/api-keys`，`apikeys_web.go`）。每条 Key 带 `provider`（openai / xai / gemini）决定命中后走哪家账号池。
 - `HeroSMS`：接码（`/herosms`，`herosms.go` + `herosms_web.go`），见「HeroSMS 接码」。
 
 各页共用同一套侧边栏，当前页高亮。侧边栏支持收起/展开，状态保存在浏览器 `localStorage.sidebarCollapsed`。
@@ -358,8 +362,16 @@ CDP 侧为此在 `cdp.go` 增加了**页面级会话**：`Target.attachToTarget{
 命中条件（三者全满足才走直连，否则回落老逻辑）：
 
 1. 请求是 openai 风格（Codex/Responses）；Claude 请求不适用。
-2. 请求头里的 key（`Authorization: Bearer` 或 `X-Api-Key`）命中 `api_keys` 表任意一条（`MatchAPIKeyID`，返回命中的 key id 用于 token 明细关联）。
+2. 请求头里的 key（`Authorization: Bearer` 或 `X-Api-Key`）命中 `api_keys` 表任意一条（`MatchAPIKey`，返回完整配置含 `provider`；旧的 `MatchAPIKeyID` 保留兼容）。
 3. 按请求体的 `model` 能匹配到账号：查 `selected_model` 相同的**全部**账号作为候选集（`OpenAIAccountsForModel`，大小写不敏感）。
+
+**按 `provider` 分流**：`accountPlansForRequest` 命中 Key 后先看它的 `provider`（`api_keys.provider`，openai / xai / gemini，`normalizeAPIKeyProvider` 兜底 openai）：
+
+- `openai`（默认）→ 下面的 OPENAI/GPT 账号直连逻辑。
+- `xai` → `xaiAccountPlansForRequest`，用 XAI 页登录的 Grok 账号直连 `cli-chat-proxy.grok.com`，见「XAI / Grok 接入」。
+- `gemini` → `geminiAccountPlansForRequest`，用 GEMINI 页登录的账号直连 Antigravity `daily-cloudcode-pa.googleapis.com`，见「GEMINI / Antigravity 接入」。
+
+三家共用同一套 failover 循环、账号池（`accountPool`，靠固定偏移量给不同 provider 的账号 id 分段避免撞号：XAI `+1_000_000_000`、Gemini `+2_000_000_000`）和 token 明细记录。下面这段是 `provider=openai` 的细节：
 
 匹配结果与错误码（`localError` 带状态码，避免 CLI 把配置错误当临时故障反复重试）：
 
@@ -415,6 +427,34 @@ CDP 侧为此在 `cdp.go` 增加了**页面级会话**：`Target.attachToTarget{
 - 客户端要 JSON（`directJSON`）→ 读完上游 SSE，`aggregateResponsesSSEToJSON` 聚合成单个 Responses JSON 返回。**注意**：Codex 后端的 `response.completed` 事件里 `response.output` 是空的，真正输出项在流式过程的 `response.output_item.done` 事件里，聚合时若 `output` 为空则按 `output_index` 顺序用这些 item 重建。
 - 记录/统计仍用原始 SSE（usage 与事件解析依赖它），客户端拿到的 JSON 只是聚合结果，两者分离。
 
+## XAI / Grok 接入
+
+把 Codex CLI（或原生 OpenAI Responses 客户端）经代理路由到 Grok。登录靠一个**独立于 Codex 的 Rust 动态库** `libgrok_bridge.dylib`，与 `libcodex_bridge.dylib` 并存互不干扰。深度逆向与设计过程见仓库 `GROK_BRIDGE_INTEGRATION.md`（最详细，改前必读对应节）。
+
+- **动态库来源**：`codex-bridge/upstream/grok`（`xai-org/grok-build` submodule）里的 `crates/codegen/xai-grok-auth-bridge`，`cargo build --release --lib` 产出 `libgrok_bridge.dylib`，再 `cp` 一份到 `agent-go-proxy/`。加载路径 `defaultGrokBridgeBin()`：env `GROK_BRIDGE_LIB` → 二进制同目录 → `../codex-bridge/upstream/grok/target/release/`。命令行 `-grok-bridge-lib` 可覆盖。cgo FFI 在 `grok_bridge_dynamic_cgo.go`（非 cgo 时用 `grok_bridge_dynamic_stub.go`）。ABI 前缀独立：`grok_bridge_login_start/wait/cancel/session_free`、`grok_bridge_string_free`、`grok_bridge_token_refresh`、`grok_bridge_last_error`。
+- **登录（OIDC）**：`grokLoginManager`（`grok_login.go`）走 OAuth Authorization Code + PKCE。为避免弹两个授权页（前端 `window.open` 和 Rust `webbrowser::open` 各开一次），bridge 在 `open_browser=false` 时设 `GROK_LOGIN_OPEN_BROWSER=0`，只由前端 `window.open(auth_url)` 打开一次。账号落 `xai_accounts` 表。
+- **XAI 页**（`/xai`，`xai_web.go`）：账号列表（名称/邮箱/XAI User ID/Auth Mode/额度/Token 过期/模型/操作），操作有「额度」「模型」「删除」「可用」开关，右上「刷新全部额度」（`xaiJob` 异步批量）。
+- **模型 / 额度接口**（Grok CLI 私有，headers 带 `X-XAI-Token-Auth: xai-grok-cli` / `x-userid` / `x-grok-client-mode: cli`）：
+  - 模型 `GET https://cli-chat-proxy.grok.com/v1/models` → `RefreshModels`（实测返回 `grok-4.6`）。
+  - 额度 `GET .../v1/billing?format=credits` → `RefreshStatus`，返回 `creditUsagePercent` / `currentPeriod` / `subscriptionTier`。
+  - **⚠️ Free 账号坑**：`billing` 更像 paid credits 配置接口，Free 账号可能不返回真实消耗，缺失 `creditUsagePercent` **不要兜底成 0%**（会误导为「还有额度」）。Free 是否耗尽的可靠判断是对话请求返回 HTTP 429 且 body 含 `subscription:free-usage-exhausted`（源码常量在 `xai-grok-shell/src/sampling/error.rs`）。
+- **转发直连**（`xaiAccountPlansForRequest` + `newXAIAccountAuth`/`applyXAIAccountAuth`）：命中 `provider=xai` 的 Key 后，把上游换成 `grokLogins.grokProxyBaseURL()`（默认 `https://cli-chat-proxy.grok.com/v1`），按客户端路径转 `responses` / `chat_completions`（`messages` 暂不支持）。替换鉴权头为 Grok CLI 私有头，剥掉客户端的 `Authorization`/`X-Api-Key`/`Chatgpt-Account-Id`/`x-codex-*`/`openai-*`。请求体 `prepareGrokProxyBody` 做**最小转换**：`model` 换成 Grok 模型（请求已是 `grok*` 保留，否则用账号 `models_json` 第一个，兜底 `grok-4.6`）、删 `client_metadata` / `stream_options`。
+  - **⚠️ 注意**：日志里 `request_headers` 记的是客户端原始头（仍会看到 `X-Codex-*`），**不代表**发给 Grok 的上游头没被替换。
+  - **⚠️ 已知阻塞点（422）**：Codex 发的 `tools[].type=custom`（含 `tool_search`）不被 Grok `/v1/responses` 接受，导致 422。当前只做了最小字段剥离，**未做**完整的 Codex Responses ↔ Grok ConversationRequest 协议转换。下一步最小修复是在 `prepareGrokProxyBody` 加 `tools[]` allowlist 过滤先删 custom/tool_search；长期方案是用 Grok 源码编译 bridge 做双向协议转换。详见 `GROK_BRIDGE_INTEGRATION.md` 第 22 节。
+- **注册 Grok**：OUTLOOK 页每行有「注册 Grok」按钮（`grokSignups` / `grok_signup.go`），拉起 `grok-signup-automation` skill 的 `grok_signup.js` 脚本用 Outlook 邮箱自动注册 Grok 账号。
+
+## GEMINI / Antigravity 接入
+
+把 Codex CLI（OpenAI Responses）经代理路由到 Google 的 Antigravity（Gemini）云端。与 Grok 不同，**登录和协议转换全在 Go 侧纯实现，不用动态库**。深度逆向（OAuth 全流程、对话协议、SSE 结构、抓包脚本）见仓库 `ANTIGRAVITY_AUTH_AND_PROTOCOL_REVERSE_NOTES.md`。
+
+- **登录（OAuth consumer）**：`geminiLoginManager`（`gemini_login.go`）走 Antigravity 的 OAuth Authorization Code + PKCE + local callback。登录态是 OAuth token（**不是 Cookie**），带 `refresh_token` 续期。登录成功判定依赖 `cloudcode-pa` + `daily-cloudcode-pa` 的 `loadCodeAssist` 成功。账号落 `gemini_accounts` 表。Token <5 分钟过期时 `EnsureFreshAuth` 刷新，上游 401 时 `ForceRefreshAccount` 强刷重试。
+- **GEMINI 页**（`/gemini`，`gemini_web.go`）：账号列表（名称/邮箱/Google User ID/Auth Mode/额度/Token 过期/模型/操作），每行有模型下拉（`selected_model`，默认 `gemini-3.7-flash-medium`，可选 gemini 各档 + `claude-*` + `gpt-oss-*` 第三方模型）、「额度」「模型」「删除」「可用」开关，右上「刷新全部额度」（`geminiJob` 异步）。额度按 `status.groups[].buckets[]`（周额度 / 5 小时窗口，`remainingFraction`）展示。
+- **对话协议**：上游是 `https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse`。**与 Grok 的裸透传不同，Gemini 有真正的双向协议转换**（`gemini_adapter.go`）：
+  - `prepareGeminiProxyBody`：Codex Responses `input[]` → Gemini `contents`（message/functionCall/functionResponse），`tools` → Gemini tools schema，`systemInstruction`；`chooseGeminiModel` 定模型，第三方模型（`claude-*`/`gpt-oss-*`）走 `geminiModelEnum` 映射。
+  - `convertGeminiSSEToResponses`：Gemini SSE → Codex 期望的 Responses 事件流（`adaptTarget: "gemini_responses"` 在 `ServeHTTP` 里单独分派，非流式客户端聚合成 JSON）。
+- **转发直连**（`geminiAccountPlansForRequest`）：命中 `provider=gemini` 的 Key 后走上面的账号池 + 协议转换。**当前只支持 `/v1/responses`**（非 responses 协议直接 400）。
+- **API Key 页**：`provider` 下拉第三项 `GEMINI / Antigravity`。
+
 ## 协议适配层（adapter.go）
 
 当启用路由的协议是 `chat_completions`，但请求本身是 `messages`（Claude）或 `responses`（Codex）时，进入适配器——让只支持 Chat Completions 的三方模型也能被 Codex/Claude 使用：
@@ -468,11 +508,13 @@ CDP 侧为此在 `cdp.go` 增加了**页面级会话**：`Target.attachToTarget{
 
 - `conversations`：会话聚合，按 `session_id` 唯一。字段包括 `account_id`、`window_id`、`started_at`、`updated_at`、`first_prompt`、`tags`、`model`、`agent`、`status`、`trace_count`、`error_count`、`total_tokens`、`last_status`、`last_duration_ms`、`last_request_id`。
 - `traces`：每次 `/v1/responses` 请求记录，保存请求/响应 headers、body、SSE events、token、状态、耗时和完成时间。
-- `token_usages`：token 消耗**明细表**，每笔真实产生 token（`total_tokens>0`）的请求在 `FinishTrace` 事务里落一行，用于按维度/时间统计与画图。字段尽量用 id 关联：`trace_id`、`conversation_id`、`session_id`、`provider`、`model`、`source_type`（`direct`/`route`/`chain`/`account`）、`route_id`、`chain_id`、`api_key_id`、`account_db_id`、`account_id`、五个 token 字段，以及冗余的 `year`/`month`（`YYYY-MM`）/`date`（`YYYY-MM-DD`）方便按时间维度查询。来源信息由 `planSource(plan)` 从最终命中的转发计划算出，经 `TraceFinishRecord`→`FinishTraceInput` 传入：命中 API Key 直连记 `source_type=account`+`api_key_id`+`account_db_id`；链式代理记 `source_type=chain`+`chain_id`+命中的 `route_id`（按需求只记链内路由，不记链名）；单路由记 `source_type=route`+`route_id`；官方默认上游记 `direct`。
+- `token_usages`：token 消耗**明细表**，每笔真实产生 token（`total_tokens>0`）的请求在 `FinishTrace` 事务里落一行，用于按维度/时间统计与画图。字段尽量用 id 关联：`trace_id`、`conversation_id`、`session_id`、`provider`（`codex`/`claude`/`xai`/`gemini`）、`model`、`source_type`（`direct`/`route`/`chain`/`account`）、`route_id`、`chain_id`、`api_key_id`、`account_db_id`、`account_id`、五个 token 字段，以及冗余的 `year`/`month`（`YYYY-MM`）/`date`（`YYYY-MM-DD`）方便按时间维度查询。来源信息由 `planSource(plan)` 从最终命中的转发计划算出，经 `TraceFinishRecord`→`FinishTraceInput` 传入：命中 API Key 直连记 `source_type=account`+`api_key_id`+`account_db_id`（XAI/Gemini 直连也记 `account`，provider 分别标 `xai`/`gemini`）；链式代理记 `source_type=chain`+`chain_id`+命中的 `route_id`（按需求只记链内路由，不记链名）；单路由记 `source_type=route`+`route_id`；官方默认上游记 `direct`。迁移里有一条把历史 Grok 明细（早期复用 codex provider）按 `model LIKE 'grok%'` 补标成 `provider='xai'`。`/stats/tokens` 的维度 `dim` 新增 `xai_account`/`gemini_account`。
 - `account_aliases`：`Chatgpt-Account-Id` 到自定义账号名的映射。
 - `api_routes`：路由页配置的第三方 API 供应商。字段 `name`、`base_url`、`model`、`api_style`（openai/anthropic）、`protocol`（chat_completions/responses/messages）、`api_key`、`enabled`。旧库通过 `ensureColumn` 补 `api_style`/`protocol`/`enabled` 三列。
 - `chain_proxies`：链式代理配置。字段 `name`、`api_style`、`route_ids`（JSON 数组，保存点击顺序）、`enabled`、`created_at`、`updated_at`。同一 `api_style` 至多一条启用；`route_ids` 里的路由必须属于同一 API 风格。
-- `api_keys`：「API Key 直连」用的 Key 配置，字段 `name`、`api_key`。请求头 key 命中其中任意一条即触发直连。
+- `api_keys`：「API Key 直连」用的 Key 配置，字段 `name`、`api_key`、`enabled`、`provider`（`ensureColumn` 补，默认 `openai`，可选 `xai`/`gemini`，决定命中后走哪家账号池）。请求头 key 命中其中任意一条即触发直连。
+- `xai_accounts`：XAI 页登录的 Grok 账号（`grokLoginManager` 落库）。字段 `name`、`email`、`account_id`（XAI User ID）、`auth_mode`、`scope`、`auth_json`（凭据，列表 API 不返回）、`token_expires_at`、`status_json`/`status_error`/`refresh_error`/`status_at`（额度/billing）、`models_json`/`models_at`、`available`（页面「可用」开关）、`enabled`。转发候选集 `EnabledXAIAccountsForProxy` 取 `enabled=1 AND available=1 AND refresh_error 为空`。
+- `gemini_accounts`：GEMINI 页登录的 Antigravity 账号（`geminiLoginManager` 落库）。字段结构与 `xai_accounts` 类似，另有 `selected_model`（页面模型下拉）。
 - `openai_accounts`：通过 `libcodex_bridge` 动态库登录的 GPT 账号。账号摘要单独分列，完整 Codex `auth.json` 保存在 `auth_json`，额度结果保存在 `status_json`，列表 API 不返回鉴权字段。后续通过 `ensureColumn` 补的列：`token_expires_at`（access_token JWT 的 exp，用于主动刷新）、`refresh_error`（刷新永久失败原因）、`models_json`/`models_at`（缓存的模型目录）、`selected_model`/`selected_reasoning_effort`/`selected_service_tier`（页面选的模型配置）、`enabled`（页面「启用」开关，默认 1，关掉后不进转发候选集）。
 
 - `outlook_login_tokens`：Outlook 邮箱登录态。**权威 schema 归 `outlook-login-automation` skill**，本工程只用 `CREATE TABLE IF NOT EXISTS` 兜底建表（skill 没跑过时页面也能查）。主要列：`email`、`display_name`、`client_id`/`tenant_id`/`account_oid`/`home_account_id`、`scope`、`access_token`/`refresh_token`/`id_token`/`client_info`、各种过期时间（`token_issued_at`/`access_token_expires_at`/`refresh_token_expires_at`）、`cookies_json`/`cookie_count`/`user_agent`（静默刷新要用）、`last_refresh_status`/`last_refresh_error`。唯一键 `uniq_email_client_scope (email, client_id, scope(255))`。本工程通过 `ensureColumn` 补的列：`password`（手动新增/编辑填的明文登录密码，skill 的 upsert 不含此列不会覆盖）、`has_gpt_account`（是否已有同邮箱 GPT 账号，见「GPT 账号标记」）。
@@ -684,7 +726,10 @@ log/YYYY-MM-DD-{model}.log
 - `GET /api/outlook/mail/code`：按邮箱取最新一封邮件里的验证码（`?email=`）。
 - `POST /api/outlook/accounts/{id}/send`：用该账号发信（`{to,subject,body,body_type?}`），401 自动刷新一次重试。
 - `POST /api/outlook/mail/send`：无状态发信（`{to,subject,body,token,email?,body_type?}`），凭证由入参给；`token` 留空且有 `email` 时按邮箱查库。
-- `GET /stats/tokens`：Token 消耗详情图表页（`?dim=route|account|api_key&id=&name=`）。
+- `GET /xai`、`GET /api/xai/accounts`、`POST /api/xai/accounts/{id}/refresh|models`、`POST /api/xai/accounts/refresh-all`、`GET /api/xai/refresh-all`、`POST /api/xai/accounts/{id}/available/toggle`、`DELETE /api/xai/accounts/{id}`、`POST /api/xai/logins`、`GET /api/xai/logins/{id}`、`POST /api/xai/logins/{id}/cancel`：XAI/Grok 页与登录任务。
+- `GET /gemini`、`GET /api/gemini/accounts`、`POST /api/gemini/accounts/{id}/refresh|models|settings`、`POST /api/gemini/accounts/refresh-all`、`GET /api/gemini/refresh-all`、`POST /api/gemini/accounts/{id}/available/toggle`、`DELETE /api/gemini/accounts/{id}`、`POST /api/gemini/logins`、`GET /api/gemini/logins/{id}`、`POST /api/gemini/logins/{id}/cancel`：GEMINI 页与登录任务。
+- `POST /api/outlook/accounts/{id}/grok-signup`、`GET /api/grok-signup/{id}`、`POST /api/grok-signup/{id}/cancel`：OUTLOOK 页「注册 Grok」任务。
+- `GET /stats/tokens`：Token 消耗详情图表页（`?dim=route|account|api_key|xai_account|gemini_account&id=&name=`）。
 - `GET /api/stats/tokens`：Token 消耗时间序列与按模型拆分 JSON（`?dim=&id=&granularity=day|month|year`）。
 - `GET /healthz`：健康检查。
 
@@ -695,3 +740,10 @@ log/YYYY-MM-DD-{model}.log
 - `github.com/go-sql-driver/mysql v1.7.1`
 
 依赖版本锁定在 Go 1.19 兼容版本，避免使用需要 Go 1.21 的新版标准库包。
+
+## 深度逆向归档（第三方接入）
+
+Grok / Gemini 接入的鉴权与对话协议逆向过程、抓包、源码线索独立成两份大文档，改这两块前先读对应节：
+
+- `GROK_BRIDGE_INTEGRATION.md`：Grok 鉴权特点、动态库方案、C ABI、模型/额度接口、Free 额度坑、Grok 与 Codex Responses 协议对比、API Key provider 分流现状、当前 422（custom tool 不兼容）问题与修复路线。
+- `ANTIGRAVITY_AUTH_AND_PROTOCOL_REVERSE_NOTES.md`：Antigravity OAuth 完整流程、Token 存储（Keychain + `~/.gemini` fallback）、Gemini CLI OAuth 对比、云端对话协议（请求头/体/systemInstruction/tools/SSE 结构）、Models & Usage 额度接口、MITM/Hook 抓包过程。

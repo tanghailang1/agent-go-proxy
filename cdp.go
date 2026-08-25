@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -105,6 +106,8 @@ func launchChrome(startURL string) (*chromeSession, error) {
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-background-networking",
+		"--disable-save-password-bubble",
+		"--disable-features=PasswordManagerOnboarding,PasswordLeakDetection,AutofillEnableAccountWalletStorage,AutofillServerCommunication",
 		"--proxy-server=" + scopedLocalProxyURL, // 与 GPT/OPENAI 登录一致,Outlook 登录浏览器也走固定本地代理 7899
 		"--window-size=1120,860",
 	})
@@ -119,6 +122,10 @@ func launchChromeWith(startURL, profilePrefix string, flags []string) (*chromeSe
 	}
 	profile, err := os.MkdirTemp("", profilePrefix)
 	if err != nil {
+		return nil, err
+	}
+	if err := writeChromeAutomationPrefs(profile); err != nil {
+		_ = os.RemoveAll(profile)
 		return nil, err
 	}
 	// fd3:Chrome 读端;fd4:Chrome 写端。ExtraFiles[0] 就是子进程的 fd3。
@@ -162,6 +169,36 @@ func launchChromeWith(startURL, profilePrefix string, flags []string) (*chromeSe
 	}
 	go session.readLoop()
 	return session, nil
+}
+
+func writeChromeAutomationPrefs(profile string) error {
+	defaultDir := filepath.Join(profile, "Default")
+	if err := os.MkdirAll(defaultDir, 0755); err != nil {
+		return err
+	}
+	prefs := map[string]any{
+		"credentials_enable_service":    false,
+		"credentials_enable_autosignin": false,
+		"profile": map[string]any{
+			"password_manager_enabled":        false,
+			"password_manager_leak_detection": false,
+		},
+		"autofill": map[string]any{
+			"profile_enabled":     false,
+			"credit_card_enabled": false,
+		},
+		"password_manager": map[string]any{
+			"account_storage_notice_shown": true,
+		},
+		"safebrowsing": map[string]any{
+			"enabled": false,
+		},
+	}
+	raw, err := json.MarshalIndent(prefs, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(defaultDir, "Preferences"), raw, 0644)
 }
 
 func (s *chromeSession) readLoop() {
@@ -389,6 +426,17 @@ func (p *cdpPage) Key(ctx context.Context, kind, key, code string, modifiers int
 // Mouse 发一个鼠标事件。kind 取 mouseMoved / mousePressed / mouseReleased。
 func (p *cdpPage) Mouse(ctx context.Context, kind string, x, y float64, button string, clickCount int) error {
 	params := map[string]any{"type": kind, "x": x, "y": y}
+	if button != "" {
+		params["button"] = button
+		params["clickCount"] = clickCount
+	}
+	return p.call(ctx, "Input.dispatchMouseEvent", params, nil)
+}
+
+// MouseButtons 发鼠标事件并显式带 buttons bitfield。按住拖动/长按类控件需要这个字段:
+// mousePressed/buttons=1, 按住期间 mouseMoved/buttons=1, mouseReleased/buttons=0。
+func (p *cdpPage) MouseButtons(ctx context.Context, kind string, x, y float64, button string, buttons int, clickCount int) error {
+	params := map[string]any{"type": kind, "x": x, "y": y, "buttons": buttons}
 	if button != "" {
 		params["button"] = button
 		params["clickCount"] = clickCount

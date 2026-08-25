@@ -65,6 +65,7 @@ type proxyServer struct {
 	outlookLogins    *outlookLoginManager // OUTLOOK 页「登录账号」(拉起 Chrome 手动登录)
 	gptSignups       *gptSignupManager    // OUTLOOK 页「注册 GPT」(CDP 自动化)
 	gptLogins        *gptLoginManager     // OUTLOOK 页「登录 Codex」(CDP 自动化 + HeroSMS 手机验证)
+	grokSignups      *grokSignupManager   // OUTLOOK 页「注册 Grok」(调用 Grok signup skill 脚本)
 	herosmsTrack     herosmsTracker       // 买过号码的后台自动取消跟踪器
 	outlookJob       *batchRefreshJob     // OUTLOOK 页「刷新全部 Token」
 	openaiJob        *batchRefreshJob     // OPENAI 页「刷新全部额度」
@@ -411,6 +412,8 @@ func main() {
 	defer srv.gptSignups.Close()
 	srv.gptLogins = newGPTLoginManager(srv)
 	defer srv.gptLogins.Close()
+	srv.grokSignups = newGrokSignupManager(srv)
+	defer srv.grokSignups.Close()
 
 	// 买过号码超 125s 未用上就自动取消(login 手机验证配套)。
 	herosmsCancelCtx, stopHeroSMSCancel := context.WithCancel(context.Background())
@@ -523,6 +526,9 @@ func main() {
 	router.Post("/api/outlook/accounts/{id}/gpt-login", func(w http.ResponseWriter, r *http.Request) { srv.gptLogins.handleStart(w, r) })
 	router.Get("/api/gpt-login/{id}", func(w http.ResponseWriter, r *http.Request) { srv.gptLogins.handleStatus(w, r) })
 	router.Post("/api/gpt-login/{id}/cancel", func(w http.ResponseWriter, r *http.Request) { srv.gptLogins.handleCancel(w, r) })
+	router.Post("/api/outlook/accounts/{id}/grok-signup", func(w http.ResponseWriter, r *http.Request) { srv.grokSignups.handleStart(w, r) })
+	router.Get("/api/grok-signup/{id}", func(w http.ResponseWriter, r *http.Request) { srv.grokSignups.handleStatus(w, r) })
+	router.Post("/api/grok-signup/{id}/cancel", func(w http.ResponseWriter, r *http.Request) { srv.grokSignups.handleCancel(w, r) })
 	router.Post("/api/outlook/accounts/{id}/send", srv.handleAPIOutlookAccountSend)
 	router.Post("/api/outlook/mail/send", srv.handleAPIOutlookMailSend)
 	router.Put("/api/outlook/accounts/{id}", srv.handleAPIOutlookAccountUpdate)
