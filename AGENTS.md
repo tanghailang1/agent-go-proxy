@@ -176,7 +176,7 @@ OPENAI 页右上角两个批量按钮 = 对每个账号各点一次操作列的�
 - 「+ 新增账号」/「修改」只维护邮箱 + 密码两项。**密码明文存 `outlook_login_tokens.password`**，供后续自动登录复用；编辑弹窗回填时 `GET /api/outlook/accounts/{id}/credentials` 会明文返回密码。这是本地工具下的有意例外，和「列表不返回敏感字段」的约定相反。skill 的 upsert 列表不含 `password`，登录不会覆盖它。
 - `GET /api/outlook/valid-emails` 返回「有 access token 且未过期」的邮箱列表，供外部脚本挑可用邮箱。过期判断放在 Go 里用 `time.Now()` 比，不走 MySQL `NOW()`（避开时区坑）。
 - `GET /api/outlook/unregistered-emails` 返回「还没注册 GPT 账号」的邮箱列表（`has_gpt_account=0`），供批量注册流程挑下一个邮箱。判定复用 `ListOutlookAccounts`，所以标记为 0 的行会先关联 `openai_accounts` 复算并回写——刚注册完的邮箱下一次调用立刻消失。同一邮箱可能有多行（唯一键是 `email+client_id+scope`），这里按邮箱去重保留最近更新的一条；带 `?valid=1` 时再叠加「token 未过期」条件。两个接口返回结构一致：`{ok,count,emails}`。
-- **过滤 / 分页 / 勾选**：过滤栏（邮箱、标签、Codex、刷新状态、注册GPT、创建时间区间、清空）+ 表头「全选本页」+ 每行复选框 + 底部分页条（10/20/50/100 每页）。勾选集合 `selectedIds` **仅当前页有效——翻页或改每页条数即 `clear()`**（早期是「跨页保持」，后按需求改成翻页即清空，避免批量按钮上的累计计数与当前页可见勾选对不上）。
+- **过滤 / 分页 / 勾选**：过滤栏（邮箱、标签、Codex、Grok、刷新状态、注册GPT、注册Grok、创建时间区间、清空）+ 表头「全选本页」+ 每行复选框 + 底部分页条（10/20/50/100 每页）。勾选集合 `selectedIds` **仅当前页有效——翻页或改每页条数即 `clear()`**（早期是「跨页保持」，后按需求改成翻页即清空，避免批量按钮上的累计计数与当前页可见勾选对不上）。
 - **批量操作按钮**（顶栏，对勾选账号按顺序逐个跑，复用单账号接口）：`登录`（批量自动登录 Outlook，只对存了密码的）、`注册GPT`、`登录Codex`、`批量删除`。批量删除循环调 `DELETE /api/outlook/accounts/{id}`，二次确认后逐个删（含 token 与 cookie）。顶栏 `.top` 加了 `flex-wrap`，按钮一行放不下自动换行。
 
 ### 页面手动登录（拉起独立 Chrome）
@@ -433,7 +433,7 @@ CDP 侧为此在 `cdp.go` 增加了**页面级会话**：`Target.attachToTarget{
 
 - **动态库来源**：`codex-bridge/upstream/grok`（`xai-org/grok-build` submodule）里的 `crates/codegen/xai-grok-auth-bridge`，`cargo build --release --lib` 产出 `libgrok_bridge.dylib`，再 `cp` 一份到 `agent-go-proxy/`。加载路径 `defaultGrokBridgeBin()`：env `GROK_BRIDGE_LIB` → 二进制同目录 → `../codex-bridge/upstream/grok/target/release/`。命令行 `-grok-bridge-lib` 可覆盖。cgo FFI 在 `grok_bridge_dynamic_cgo.go`（非 cgo 时用 `grok_bridge_dynamic_stub.go`）。ABI 前缀独立：`grok_bridge_login_start/wait/cancel/session_free`、`grok_bridge_string_free`、`grok_bridge_token_refresh`、`grok_bridge_last_error`。
 - **登录（OIDC）**：`grokLoginManager`（`grok_login.go`）走 OAuth Authorization Code + PKCE。为避免弹两个授权页（前端 `window.open` 和 Rust `webbrowser::open` 各开一次），bridge 在 `open_browser=false` 时设 `GROK_LOGIN_OPEN_BROWSER=0`，只由前端 `window.open(auth_url)` 打开一次。账号落 `xai_accounts` 表。
-- **XAI 页**（`/xai`，`xai_web.go`）：账号列表（名称/邮箱/XAI User ID/Auth Mode/额度/Token 过期/模型/操作），操作有「额度」「模型」「删除」「可用」开关，右上「刷新全部额度」（`xaiJob` 异步批量）。
+- **XAI 页**（`/xai`，`xai_web.go`）：账号列表（名称/邮箱/XAI User ID/Auth Mode/额度/Token 过期/模型/操作），操作有「额度」「模型」「删除」「可用」开关，右上「刷新全部额度」（`xaiJob` 异步批量）和「拉取全部模型」（`xaiModelsJob` 异步批量，有勾选则只拉勾选）。
 - **模型 / 额度接口**（Grok CLI 私有，headers 带 `X-XAI-Token-Auth: xai-grok-cli` / `x-userid` / `x-grok-client-mode: cli`）：
   - 模型 `GET https://cli-chat-proxy.grok.com/v1/models` → `RefreshModels`（实测返回 `grok-4.6`）。
   - 额度 `GET .../v1/billing?format=credits` → `RefreshStatus`，返回 `creditUsagePercent` / `currentPeriod` / `subscriptionTier`。
@@ -726,7 +726,7 @@ log/YYYY-MM-DD-{model}.log
 - `GET /api/outlook/mail/code`：按邮箱取最新一封邮件里的验证码（`?email=`）。
 - `POST /api/outlook/accounts/{id}/send`：用该账号发信（`{to,subject,body,body_type?}`），401 自动刷新一次重试。
 - `POST /api/outlook/mail/send`：无状态发信（`{to,subject,body,token,email?,body_type?}`），凭证由入参给；`token` 留空且有 `email` 时按邮箱查库。
-- `GET /xai`、`GET /api/xai/accounts`、`POST /api/xai/accounts/{id}/refresh|models`、`POST /api/xai/accounts/refresh-all`、`GET /api/xai/refresh-all`、`POST /api/xai/accounts/{id}/available/toggle`、`DELETE /api/xai/accounts/{id}`、`POST /api/xai/logins`、`GET /api/xai/logins/{id}`、`POST /api/xai/logins/{id}/cancel`：XAI/Grok 页与登录任务。
+- `GET /xai`、`GET /api/xai/accounts`、`POST /api/xai/accounts/{id}/refresh|models`、`POST /api/xai/accounts/refresh-all`、`GET /api/xai/refresh-all`、`POST /api/xai/accounts/models-all`、`GET /api/xai/models-all`、`POST /api/xai/accounts/{id}/available/toggle`、`DELETE /api/xai/accounts/{id}`、`POST /api/xai/logins`、`GET /api/xai/logins/{id}`、`POST /api/xai/logins/{id}/cancel`：XAI/Grok 页与登录任务。
 - `GET /gemini`、`GET /api/gemini/accounts`、`POST /api/gemini/accounts/{id}/refresh|models|settings`、`POST /api/gemini/accounts/refresh-all`、`GET /api/gemini/refresh-all`、`POST /api/gemini/accounts/{id}/available/toggle`、`DELETE /api/gemini/accounts/{id}`、`POST /api/gemini/logins`、`GET /api/gemini/logins/{id}`、`POST /api/gemini/logins/{id}/cancel`：GEMINI 页与登录任务。
 - `POST /api/outlook/accounts/{id}/grok-signup`、`GET /api/grok-signup/{id}`、`POST /api/grok-signup/{id}/cancel`：OUTLOOK 页「注册 Grok」任务。
 - `GET /stats/tokens`：Token 消耗详情图表页（`?dim=route|account|api_key|xai_account|gemini_account&id=&name=`）。

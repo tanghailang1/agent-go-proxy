@@ -58,7 +58,7 @@ const outlookHelperJS = `
     },
     stayYes: () => { if (!document.querySelector('input[name="LoginOptions"]')) return null; for (const e of [...document.querySelectorAll('button[type=submit],input[type=submit]')].filter(window.__outlookLoginBot.vis)) { if ((e.id||'').toLowerCase() === 'close-button') continue; return window.__outlookLoginBot.meta(e,0); } return null; },
     passwordChoice: () => { if (!document.querySelector('#proof-confirmation-email-input')) return null; const nodes = [...document.querySelectorAll('[role=button],button,input[type=button],span')].filter(window.__outlookLoginBot.vis).filter(e => (e.tagName.toLowerCase()==='span' && (e.getAttribute('role')||'').toLowerCase()==='button') || (e.getAttribute('role')||'').toLowerCase()==='button'); return nodes.length ? window.__outlookLoginBot.meta(nodes[nodes.length-1],0) : null; },
-    holdIframe: () => { const frames = [...document.querySelectorAll('iframe')].filter(window.__outlookLoginBot.vis).map(window.__outlookLoginBot.meta); return frames.find(f => /iframe\.hsprotect\.net/i.test(f.src || f.value || f.text || '')) || frames.find(f => /hsprotect/i.test(f.id+f.name+f.aria+f.placeholder+f.text)) || frames[0] || null; }
+    holdIframe: () => { const frames = [...document.querySelectorAll('iframe')].filter(window.__outlookLoginBot.vis).map(window.__outlookLoginBot.meta); const big = f => f.width >= 100 && f.height >= 30; const hs = frames.filter(f => /iframe\.hsprotect\.net/i.test(f.src || f.value || f.text || '') || /hsprotect/i.test(f.id+f.name+f.aria+f.placeholder+f.text)); return hs.find(big) || hs[0] || frames.filter(big).find(f=>/hsprotect|px|captcha|challenge|human/i.test(f.src+f.id+f.text)) || null; }
   };
   return true;
 })();
@@ -367,6 +367,10 @@ const (
 	// 主文档拿不到内部 button,只能根据 iframe 的 DOM 坐标模拟鼠标按住。
 	outlookAbuseHoldDuration = 12 * time.Second
 	outlookAbuseHoldMaxTries = 10
+	// 按压点相对 hsprotect iframe 外框的比例:药丸(press-and-hold 按钮)中心偏中右。
+	// 实测 (0.56,0.59) 稳定命中、进度条填充;别用 (0.5,0.5)——会偏左按到无障碍图标旁的空档。
+	outlookAbusePressRX = 0.56
+	outlookAbusePressRY = 0.59
 )
 
 // outlookAutoMaxSameState 是「同一个状态连续出现多少次算推不动」。取 2 表示连续三次
@@ -396,6 +400,11 @@ type outlookAutoLogin struct {
 	email    string
 	password string
 	report   func(message string)
+
+	// sawAbuse:是否经历过人机验证/账号解锁流程。
+	// mailTabOpened:是否已在后台开好邮箱页(避免 run() 再开一次导致双 tab)。
+	sawAbuse      bool
+	mailTabOpened bool
 }
 
 // outlookSnapshotError 把页面上可见的报错块拼成一句话,用于判定失败原因和回报给页面。
@@ -422,6 +431,8 @@ type outlookAutoResult struct {
 	// Fatal 为真表示继续下去没有意义(账号被锁、密码错误等)。
 	Fatal   bool
 	Message string
+	// MailTabOpened:自动流程已在后台开好邮箱页,run() 不必再开(避免双 tab)。
+	MailTabOpened bool
 }
 
 func (a *outlookAutoLogin) note(format string, args ...any) {
@@ -598,75 +609,58 @@ func (a *outlookAutoLogin) pressAt(ctx context.Context, x, y float64, hold time.
 	return nil
 }
 
-func (a *outlookAutoLogin) pressHumanChallenge(ctx context.Context, attempt int) error {
-	if x, y, ok := a.findHumanChallengeButtonPoint(ctx); ok {
-		return a.pressAt(ctx, x, y, outlookAbuseHoldDuration)
+// pressHumanChallenge 按一次人机验证按钮。返回 pressed=true 表示真的按下去了(计入 10 次
+// 上限);只有连 hsprotect iframe 都找不到才返回 error(=控件根本没出现)。
+//
+// 策略:先花很短时间试着从 hsprotect OOPIF 内部读到真正的按钮中心(能读到最准);读不到
+// 就按 iframe 外框的几何点兜底。注意:这个「Press and hold」挑战的按压按钮常在更深一层
+// 跨域 frame 里、主/外层文档 querySelector 根本读不到,所以**兜底必须真的按下去**,否则
+// 会像之前那样一次都不按、卡死。兜底点按截图重铺:覆盖 iframe 中心和下方那条 hold 药丸,
+// 并随重试轮换,让 10 次尝试把真实按钮区域扫到。
+// pressHumanChallenge 按一次 Microsoft/PerimeterX 的「Press and hold」按钮。目标不是骗过
+// PX 的行为检测(合成运动过不了、也不需要过——过不了会 "Please try again",正是重试场景),
+// 而是**每一次都精确按在按钮上、让进度条真的走起来**。
+//
+// 实测(CDP 驱动 Chrome + 抓真实 DOM/截图)确认两点是"按空"的根因,这里都修掉:
+//  1. 必须先 Page.bringToFront。真正的按压控件在 hsprotect 的跨进程 OOPIF 里,窗口不在最前
+//     时合成鼠标事件根本路由不进那个 iframe;置顶后事件才以可信身份送达。
+//  2. 按压点是那颗"药丸"(press-and-hold 按钮)的中心,它在 hsprotect iframe 内**偏中右**:
+//     左侧约 0..0.25 宽是无障碍(accessible)图标,真正的长按钮中心在 ~0.56 宽、~0.59 高处。
+//     早先按 iframe 正中(0.5,0.5)会偏左 ~22px,正好落在图标与药丸之间的空档 → 按空、进度条不动。
+//     实测按 (0.56,0.59) 进度条稳定填充(实心蓝 + 转圈)。
+func (a *outlookAutoLogin) pressHumanChallenge(ctx context.Context, attempt int) (bool, error) {
+	// 首选:直连验证码 OOPIF 自己的 ws,在 frame 本地坐标按 #px-captcha 中心(照 skill)。
+	// 不依赖窗口焦点,每次都能按到、进度条能走。端口模式(a.session.port>0)才可用。
+	if a.session != nil && a.session.port > 0 {
+		pressed, err := pressCaptchaOOPIF(a.session.port, outlookAbuseHoldDuration.Seconds(), func(m string) { a.note("%s", m) })
+		if err != nil {
+			// OOPIF 探测/连接出错不致命,退回顶层几何按压兜底。
+			a.note("OOPIF 直连按压失败,改用顶层几何按压：" + err.Error())
+		} else if pressed {
+			return true, nil
+		}
+		// pressed=false 且无错:OOPIF 还没挂上或 #px-captcha 未就绪。若连 iframe 都没了=多半已过。
+		if a.findHoldIframe(ctx) == nil {
+			a.note("人机验证控件已消失（多半已通过），继续下一步…")
+			return false, nil
+		}
+		// iframe 在但 OOPIF 未就绪:本轮不按,交下一轮重试(别乱按)。
+		return false, nil
 	}
+
+	// 兜底(管道/无端口):顶层页面几何按压。置顶 + 按药丸中心(偏中右),需要窗口在最前。
 	meta := a.findHoldIframe(ctx)
 	if meta == nil {
-		return errors.New("找不到 hsprotect 验证 iframe")
+		a.note("人机验证控件已消失（多半已通过），继续下一步…")
+		return false, nil
 	}
-	// 兜底:无法读取跨域 iframe 内部 DOM 时,优先按 iframe 自身 DOM 中心。
-	// 日志里 meta.X/meta.Y 已经是 iframe 的中心点;旧版按 Top+0.82*Height 太靠下,
-	// 容易落到按钮下沿。重试时在 iframe 内换几个结构化候选点,避免 10 次都按同一个错点。
-	points := []struct{ rx, ry float64 }{
-		// hsprotect iframe 左侧是 accessibility challenge 圆形图标,鼠标落上去会弹 tooltip,
-		// 并不会触发按压验证。真正的 Press-and-hold 长按钮在 iframe 右侧主体区域,
-		// 所以 fallback 优先按右侧 2/3 位置,避免按到左侧无障碍图标。
-		{0.67, 0.50},
-		{0.72, 0.50},
-		{0.62, 0.50},
-		{0.78, 0.50},
-		{0.67, 0.45},
-		{0.67, 0.55},
-		{0.58, 0.50},
-	}
-	p := points[(attempt-1)%len(points)]
-	x := meta.Left + meta.Width*p.rx
-	y := meta.Top + meta.Height*p.ry
 	if meta.Width <= 0 || meta.Height <= 0 {
-		x, y = meta.X, meta.Y
+		return false, nil
 	}
-	return a.pressAt(ctx, x, y, outlookAbuseHoldDuration)
-}
-
-func (a *outlookAutoLogin) findHumanChallengeButtonPoint(ctx context.Context) (float64, float64, bool) {
-	// Chrome 对 OOPIF/cross-origin iframe 通常会暴露独立 target。能 attach 进去时,
-	// 直接在 hsprotect 文档内部找 button/[role=button],坐标是真正按压按钮中心。
-	if a.session == nil {
-		return 0, 0, false
-	}
-	targets, err := a.session.Targets(ctx)
-	if err != nil {
-		return 0, 0, false
-	}
-	for _, target := range targets {
-		if !strings.Contains(strings.ToLower(target.URL), "iframe.hsprotect.net") {
-			continue
-		}
-		page, err := a.session.AttachPage(ctx, target.TargetID)
-		if err != nil {
-			continue
-		}
-		var meta domMeta
-		expr := `(() => {
-  const vis = e => !!e && !e.disabled && getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0;
-  const nodes = [...document.querySelectorAll('button,input[type=button],input[type=submit],[role=button]')].filter(vis);
-  const scored = nodes.map(e => ({e, r:e.getBoundingClientRect()})).filter(x => x.r.width >= 80 && x.r.height >= 24).sort((a,b) => (b.r.width*b.r.height - a.r.width*a.r.height) || (b.r.top - a.r.top));
-  const e = scored.length ? scored[0].e : nodes[0];
-  if (!e) return null;
-  const r = e.getBoundingClientRect();
-  return {tag:e.tagName.toLowerCase(), id:e.id||'', name:e.getAttribute('name')||'', type:e.getAttribute('type')||'', role:e.getAttribute('role')||'', aria:e.getAttribute('aria-label')||'', text:(e.innerText||e.value||e.getAttribute('aria-label')||'').trim().slice(0,200), x:r.left+r.width/2, y:r.top+r.height/2, left:r.left, top:r.top, width:r.width, height:r.height, visible:true};
-})()`
-		if err := page.Evaluate(ctx, expr, &meta); err == nil && meta.Tag != "" {
-			// OOPIF target 内坐标是该 iframe viewport 坐标;Input.dispatchMouseEvent 要页面根坐标,
-			// 所以加上主页面 iframe 外框左上角。
-			if frame := a.findHoldIframe(ctx); frame != nil {
-				return frame.Left + meta.X, frame.Top + meta.Y, true
-			}
-		}
-	}
-	return 0, 0, false
+	_ = a.page.BringToFront(ctx)
+	x := meta.Left + meta.Width*outlookAbusePressRX
+	y := meta.Top + meta.Height*outlookAbusePressRY
+	return true, a.pressAt(ctx, x, y, outlookAbuseHoldDuration)
 }
 
 func (a *outlookAutoLogin) cancelPasskeyEnroll(ctx context.Context) bool {
@@ -956,6 +950,21 @@ func (a *outlookAutoLogin) Run(ctx context.Context) outlookAutoResult {
 			repeats = 0
 		}
 		state = next
+		if state == "abuse_submit" || state == "abuse_captcha" {
+			a.sawAbuse = true
+		}
+		// 刚过人机验证:此刻登录 cookie 已就绪、页面开始跳 account 落地页。别干等这个重的
+		// account.microsoft.com 首页 waitReady 完再去开邮箱页——立刻在后台把邮箱页开出来,
+		// 让它和落地页**并行**加载,后面抓 token 时两边都好了。只开一次。
+		if a.sawAbuse && !a.mailTabOpened && state != "abuse_submit" && state != "abuse_captcha" && state != "captcha" {
+			a.mailTabOpened = true
+			go func() {
+				octx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				_ = a.session.OpenTab(octx, outlookMailboxURL)
+			}()
+			a.note("已在后台并行打开邮箱页…")
+		}
 		// 同一个状态反复出现说明操作没被页面接受,再走下去只是把每步的转场超时耗满。
 		if repeats >= outlookAutoMaxSameState && !isOutlookTerminalState(state) && state != "abuse_submit" && state != "abuse_captcha" && state != "passkey_enroll" {
 			return a.stuckResult(state, snap)
@@ -985,14 +994,19 @@ func (a *outlookAutoLogin) Run(ctx context.Context) outlookAutoResult {
 			}
 			_, _ = a.waitStateChangeFast(ctx, state, 2*time.Second)
 		case "abuse_captcha":
-			abuseHoldTries++
-			if abuseHoldTries > outlookAbuseHoldMaxTries {
+			// 只有"真按下去"才计入 10 次上限;控件没就绪而跳过的轮次不计次,
+			// 靠外层 outlookAutoMaxSteps 兜底,避免永远读不到按钮时死循环。
+			if abuseHoldTries >= outlookAbuseHoldMaxTries {
 				return outlookAutoResult{State: state, Fatal: true,
 					Message: fmt.Sprintf("账号解锁人机验证按压 %d 次仍未通过", outlookAbuseHoldMaxTries)}
 			}
-			a.note("账号解锁人机验证：第 %d/%d 次按压 %s…", abuseHoldTries, outlookAbuseHoldMaxTries, outlookAbuseHoldDuration)
-			if err := a.pressHumanChallenge(ctx, abuseHoldTries); err != nil {
+			a.note("账号解锁人机验证：第 %d/%d 次按压 %s…", abuseHoldTries+1, outlookAbuseHoldMaxTries, outlookAbuseHoldDuration)
+			pressed, err := a.pressHumanChallenge(ctx, abuseHoldTries+1)
+			if err != nil {
 				return outlookAutoResult{State: state, Fatal: true, Message: "账号解锁人机验证按压失败：" + err.Error()}
+			}
+			if pressed {
+				abuseHoldTries++
 			}
 			_, _ = a.waitStateChangeFast(ctx, state, 1*time.Second)
 		case "passkey_enroll":
@@ -1161,7 +1175,9 @@ func startOutlookAutoLogin(ctx context.Context, session *chromeSession, email, p
 		return outlookAutoResult{}, err
 	}
 	driver := &outlookAutoLogin{session: session, page: page, email: email, password: password, report: report}
-	return driver.Run(ctx), nil
+	res := driver.Run(ctx)
+	res.MailTabOpened = driver.mailTabOpened
+	return res, nil
 }
 
 // sleepCtx 睡一段时间,ctx 取消时提前返回 false。

@@ -21,10 +21,14 @@ const outlookRefreshConcurrency = 3
 
 // startRefreshAllOutlookTokens 异步刷新所有「有 access token」的账号,等价于逐行点「刷新 Token」。
 // 返回本次要刷新的账号数;已有任务在跑时返回 (0, false)。任务状态见 batch_refresh.go。
-func (p *proxyServer) startRefreshAllOutlookTokens(ctx context.Context) (int, bool, error) {
-	ids, err := p.store.ListOutlookRefreshableIDs(ctx)
-	if err != nil {
-		return 0, false, err
+func (p *proxyServer) startRefreshAllOutlookTokens(ctx context.Context, onlyIDs []int64) (int, bool, error) {
+	ids := onlyIDs
+	if len(ids) == 0 {
+		var err error
+		ids, err = p.store.ListOutlookRefreshableIDs(ctx)
+		if err != nil {
+			return 0, false, err
+		}
 	}
 	// 单账号 90s 上限(refreshOutlookToken 内部另有 45s),失败原因带上邮箱好定位。
 	total, started := startBatchRefresh(p.outlookJob, ids, outlookRefreshConcurrency, 90*time.Second,
@@ -58,7 +62,7 @@ func (p *proxyServer) runOutlookAutoRefresh(ctx context.Context) {
 		case <-ticker.C:
 		}
 		if p.outlookAutoRefresh.Load() {
-			if _, started, err := p.startRefreshAllOutlookTokens(ctx); err != nil {
+			if _, started, err := p.startRefreshAllOutlookTokens(ctx, nil); err != nil {
 				log.Printf("定时刷新 Outlook token 失败: %v", err)
 			} else if !started {
 				log.Printf("定时刷新 Outlook token: 已有刷新任务在进行中，跳过本次")

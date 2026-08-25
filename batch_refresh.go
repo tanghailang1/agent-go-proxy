@@ -2,6 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -22,6 +27,49 @@ type batchRefreshJob struct {
 }
 
 const batchRefreshMaxErrs = 10
+
+// parseOptionalBatchIDs 解析批量按钮可选的 body {ids:[...]}。
+// 未传 body 或 ids 为空表示沿用“全部”逻辑；有 ids 时只处理这些 id。
+func parseOptionalBatchIDs(r *http.Request) ([]int64, error) {
+	if r.Body == nil || r.ContentLength == 0 {
+		return nil, nil
+	}
+	var in struct {
+		IDs []json.RawMessage `json:"ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		if err == io.EOF {
+			return nil, nil
+		}
+		return nil, err
+	}
+	seen := make(map[int64]bool, len(in.IDs))
+	ids := make([]int64, 0, len(in.IDs))
+	for _, raw := range in.IDs {
+		var id int64
+		if err := json.Unmarshal(raw, &id); err != nil {
+			var s string
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return nil, err
+			}
+			s = strings.TrimSpace(s)
+			if s == "" {
+				continue
+			}
+			parsed, err := strconv.ParseInt(s, 10, 64)
+			if err != nil {
+				return nil, err
+			}
+			id = parsed
+		}
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
 
 // batchRefreshStatus 是进度快照,直接序列化给前端轮询用。
 type batchRefreshStatus struct {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os/exec"
 	"path/filepath"
@@ -155,7 +156,7 @@ func (m *grokSignupManager) Close() {
 
 func (m *grokSignupManager) run(ctx context.Context, id, email string) {
 	abs, _ := filepath.Abs(grokSignupScript)
-	cmd := exec.CommandContext(ctx, "node", abs, "--email", email, "--headless", "false", "--timeout-ms", "180000")
+	cmd := exec.CommandContext(ctx, "node", abs, "--email", email, "--headless", "false", "--timeout-ms", "180000", "--proxy-server", scopedLocalProxyURL)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -168,39 +169,10 @@ func (m *grokSignupManager) run(ctx context.Context, id, email string) {
 		m.set(id, "failed", "", "启动 Grok 注册脚本失败: "+err.Error(), "", "")
 		return
 	}
-	go m.tailProgress(ctx, id, &out)
+	go m.tailProgress(ctx, id, email, &out)
 	err := cmd.Wait()
 	text := out.String()
-	res, ok := parseGrokSignupResult(text)
-	if ok && res.OK {
-		password := strings.TrimSpace(res.Password)
-		if password == "" {
-			password = parseGrokSignupPasswordFromLog(text)
-		}
-		if _, e := m.srv.store.SaveRegisteredXAIAccount(context.Background(), email, password, firstNonEmpty(res.First, email)); e != nil {
-			m.set(id, "failed", "", "注册成功但写入 XAI 账号失败: "+e.Error(), res.FinalURL, password)
-			return
-		}
-		if e := m.srv.store.MarkOutlookRegisteredGrokByEmail(context.Background(), email); e != nil {
-			m.set(id, "failed", "", "注册成功但写入 registered_grok_account 失败: "+e.Error(), res.FinalURL, password)
-			return
-		}
-		m.set(id, "completed", "Grok 注册成功", "", res.FinalURL, password)
-		return
-	}
-	// 兼容旧版脚本：注册成功后落在 accounts.x.ai/account，但脚本尚未识别该状态时会
-	// exit 1。只在明确看到账号页证据时兜底判成功，避免成功账号被误报失败。
-	if grokSignupLooksCompleted(text) {
-		password := parseGrokSignupPasswordFromLog(text)
-		if _, e := m.srv.store.SaveRegisteredXAIAccount(context.Background(), email, password, email); e != nil {
-			m.set(id, "failed", "", "注册成功但写入 XAI 账号失败: "+e.Error(), "https://accounts.x.ai/account", password)
-			return
-		}
-		if e := m.srv.store.MarkOutlookRegisteredGrokByEmail(context.Background(), email); e != nil {
-			m.set(id, "failed", "", "注册成功但写入 registered_grok_account 失败: "+e.Error(), "https://accounts.x.ai/account", password)
-			return
-		}
-		m.set(id, "completed", "Grok 注册成功", "", "https://accounts.x.ai/account", password)
+	if m.completeSignupFromText(id, email, text) {
 		return
 	}
 	if ctx.Err() != nil {
@@ -217,7 +189,54 @@ func (m *grokSignupManager) run(ctx context.Context, id, email string) {
 	m.set(id, "failed", "", msg, "", parseGrokSignupPasswordFromLog(text))
 }
 
-func (m *grokSignupManager) tailProgress(ctx context.Context, id string, buf *bytes.Buffer) {
+func (m *grokSignupManager) completeSignupFromText(id, email, text string) bool {
+	res, ok := parseGrokSignupResult(text)
+	if ok && res.OK {
+		password := strings.TrimSpace(res.Password)
+		if password == "" {
+			password = parseGrokSignupPasswordFromLog(text)
+		}
+		if res.Existing || strings.EqualFold(strings.TrimSpace(res.State), "existing_account") {
+			// 该邮箱已存在 Grok 账号：注册目标已经达成。不要写入随机生成的
+			// password 占位，避免后续「登录Grok」拿到错误密码；只标记
+			// Outlook 行已注册，让页面隐藏「注册Grok」按钮并结束任务。
+			if e := m.srv.store.MarkOutlookRegisteredGrokByEmail(context.Background(), email); e != nil {
+				m.set(id, "failed", "", "已存在 Grok 账号但写入 registered_grok_account 失败: "+e.Error(), res.FinalURL, "")
+				return true
+			}
+			m.set(id, "completed", "Grok 账号已存在，已标记为注册成功", "", res.FinalURL, "")
+			return true
+		}
+		if _, e := m.srv.store.SaveRegisteredXAIAccount(context.Background(), email, password, firstNonEmpty(res.First, email)); e != nil {
+			m.set(id, "failed", "", "注册成功但写入 XAI 账号失败: "+e.Error(), res.FinalURL, password)
+			return true
+		}
+		if e := m.srv.store.MarkOutlookRegisteredGrokByEmail(context.Background(), email); e != nil {
+			m.set(id, "failed", "", "注册成功但写入 registered_grok_account 失败: "+e.Error(), res.FinalURL, password)
+			return true
+		}
+		m.set(id, "completed", "Grok 注册成功", "", res.FinalURL, password)
+		return true
+	}
+	// 兼容旧版脚本：注册成功后落在 accounts.x.ai/account，但脚本尚未识别该状态时会
+	// exit 1。只在明确看到账号页证据时兜底判成功，避免成功账号被误报失败。
+	if grokSignupLooksCompleted(text) {
+		password := parseGrokSignupPasswordFromLog(text)
+		if _, e := m.srv.store.SaveRegisteredXAIAccount(context.Background(), email, password, email); e != nil {
+			m.set(id, "failed", "", "注册成功但写入 XAI 账号失败: "+e.Error(), "https://accounts.x.ai/account", password)
+			return true
+		}
+		if e := m.srv.store.MarkOutlookRegisteredGrokByEmail(context.Background(), email); e != nil {
+			m.set(id, "failed", "", "注册成功但写入 registered_grok_account 失败: "+e.Error(), "https://accounts.x.ai/account", password)
+			return true
+		}
+		m.set(id, "completed", "Grok 注册成功", "", "https://accounts.x.ai/account", password)
+		return true
+	}
+	return false
+}
+
+func (m *grokSignupManager) tailProgress(ctx context.Context, id, email string, buf *bytes.Buffer) {
 	last := 0
 	for {
 		select {
@@ -231,6 +250,9 @@ func (m *grokSignupManager) tailProgress(ctx context.Context, id string, buf *by
 		}
 		last = len(text)
 		line := lastNonEmptyLine(text)
+		if m.completeSignupFromText(id, email, text) {
+			return
+		}
 		if line != "" {
 			m.set(id, "running", line, "", "", parseGrokSignupPasswordFromLog(text))
 		}
@@ -243,24 +265,39 @@ type grokSignupScriptResult struct {
 	First    string `json:"first"`
 	Last     string `json:"last"`
 	Password string `json:"password"`
+	Existing bool   `json:"existing"`
 	LogDir   string `json:"logDir"`
 	FinalURL string `json:"finalUrl"`
 	State    string `json:"state"`
 }
 
 func parseGrokSignupResult(s string) (grokSignupScriptResult, bool) {
-	idx := strings.LastIndex(s, "{\n")
-	if idx < 0 {
-		idx = strings.LastIndex(s, "{")
+	// grok_signup.js prints progress logs after the final pretty-printed JSON
+	// result while cleanup kills Chrome processes. The old implementation used
+	// LastIndex("{") and often picked the trailing log payload (for example
+	// {"pid":"..."}) instead of the actual {"ok":true,...} result, so the
+	// Go side treated a successful signup as failed and skipped DB writes.
+	// Decode every JSON object that starts in stdout/stderr and keep the last
+	// object matching grokSignupScriptResult. json.Decoder accepts trailing
+	// non-JSON bytes after the first object, which makes this robust for both
+	// pretty JSON blocks and one-line log payloads embedded in text.
+	var last grokSignupScriptResult
+	found := false
+	for i := 0; i < len(s); i++ {
+		if s[i] != '{' {
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(s[i:]))
+		var r grokSignupScriptResult
+		if err := dec.Decode(&r); err == nil && r.OK {
+			last = r
+			found = true
+			continue
+		} else if err != nil && errors.Is(err, io.EOF) {
+			break
+		}
 	}
-	if idx < 0 {
-		return grokSignupScriptResult{}, false
-	}
-	var r grokSignupScriptResult
-	if json.Unmarshal([]byte(s[idx:]), &r) == nil && r.OK {
-		return r, true
-	}
-	return grokSignupScriptResult{}, false
+	return last, found
 }
 func parseGrokSignupPasswordFromLog(s string) string {
 	for _, line := range strings.Split(s, "\n") {

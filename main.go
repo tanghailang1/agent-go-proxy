@@ -66,10 +66,12 @@ type proxyServer struct {
 	gptSignups       *gptSignupManager    // OUTLOOK 页「注册 GPT」(CDP 自动化)
 	gptLogins        *gptLoginManager     // OUTLOOK 页「登录 Codex」(CDP 自动化 + HeroSMS 手机验证)
 	grokSignups      *grokSignupManager   // OUTLOOK 页「注册 Grok」(调用 Grok signup skill 脚本)
+	grokWebLogins    *grokWebLoginManager // OUTLOOK 页「登录 Grok」(隔离 Chrome + CDP 自动化)
 	herosmsTrack     herosmsTracker       // 买过号码的后台自动取消跟踪器
 	outlookJob       *batchRefreshJob     // OUTLOOK 页「刷新全部 Token」
 	openaiJob        *batchRefreshJob     // OPENAI 页「刷新全部额度」
 	xaiJob           *batchRefreshJob     // XAI 页「刷新全部额度」
+	xaiModelsJob     *batchRefreshJob     // XAI 页「拉取全部模型」
 	geminiJob        *batchRefreshJob     // GEMINI 页「刷新全部额度」
 
 	openaiModelsJob *batchRefreshJob // OPENAI 页「拉取全部模型」
@@ -111,9 +113,13 @@ type forwardPlan struct {
 	upstreamHost   string
 	forwardBody    []byte
 	effectiveModel string
-	adaptTarget    string
-	adaptState     *adapterState
-	mismatch       string
+	// accountStickyModel 是账号池粘性使用的模型 key。对 XAI/Gemini 这类
+	// 会把客户端 model(gpt-5.5)改写成上游 model(grok-4.6/selected_model)的 provider，
+	// 调度查找和成功绑定必须用同一个原始 key，否则同一 session 每轮都会当成新会话轮转。
+	accountStickyModel string
+	adaptTarget        string
+	adaptState         *adapterState
+	mismatch           string
 	// accountAuth 非空表示走「API Key 直连」:用 OPENAI 菜单里配置的 GPT 账号
 	// 凭证直接打官方 ChatGPT 后端,不经过路由/链式代理。
 	accountAuth *openaiAccountAuth
@@ -130,6 +136,13 @@ type forwardPlan struct {
 	geminiAccountCandidate *GeminiAccount
 	// directJSON:直连时客户端要非流式响应。上游一律流式,拿到 SSE 后聚合成单个 JSON 返回。
 	directJSON bool
+}
+
+func (p forwardPlan) poolModel() string {
+	if strings.TrimSpace(p.accountStickyModel) != "" {
+		return p.accountStickyModel
+	}
+	return p.effectiveModel
 }
 
 // openaiAccountAuth 是直连官方上游时要注入的账号凭证。
@@ -403,6 +416,7 @@ func main() {
 		outlookJob:       &batchRefreshJob{},
 		openaiJob:        &batchRefreshJob{},
 		xaiJob:           &batchRefreshJob{},
+		xaiModelsJob:     &batchRefreshJob{},
 		geminiJob:        &batchRefreshJob{},
 
 		openaiModelsJob: &batchRefreshJob{},
@@ -413,6 +427,8 @@ func main() {
 	srv.gptLogins = newGPTLoginManager(srv)
 	defer srv.gptLogins.Close()
 	srv.grokSignups = newGrokSignupManager(srv)
+	srv.grokWebLogins = newGrokWebLoginManager(srv)
+	defer srv.grokWebLogins.Close()
 	defer srv.grokSignups.Close()
 
 	// 买过号码超 125s 未用上就自动取消(login 手机验证配套)。
@@ -476,7 +492,10 @@ func main() {
 	router.Post("/api/xai/accounts/refresh-all", srv.handleAPIXAIRefreshAllQuota)
 	router.Get("/api/xai/refresh-all", srv.handleAPIXAIRefreshAllQuotaStatus)
 	router.Post("/api/xai/accounts/{id}/models", srv.handleAPIXAIAccountModels)
+	router.Post("/api/xai/accounts/models-all", srv.handleAPIXAIModelsAll)
+	router.Get("/api/xai/models-all", srv.handleAPIXAIModelsAllStatus)
 	router.Post("/api/xai/accounts/{id}/available/toggle", srv.handleAPIXAIAccountAvailableToggle)
+	router.Post("/api/xai/accounts/{id}/web-login", func(w http.ResponseWriter, r *http.Request) { srv.grokWebLogins.handleStartXAI(w, r) })
 	router.Delete("/api/xai/accounts/{id}", srv.handleAPIXAIAccountDelete)
 	router.Post("/api/xai/logins", srv.handleAPIXAILoginStart)
 	router.Get("/api/xai/logins/{id}", srv.handleAPIXAILoginStatus)
@@ -529,6 +548,9 @@ func main() {
 	router.Post("/api/outlook/accounts/{id}/grok-signup", func(w http.ResponseWriter, r *http.Request) { srv.grokSignups.handleStart(w, r) })
 	router.Get("/api/grok-signup/{id}", func(w http.ResponseWriter, r *http.Request) { srv.grokSignups.handleStatus(w, r) })
 	router.Post("/api/grok-signup/{id}/cancel", func(w http.ResponseWriter, r *http.Request) { srv.grokSignups.handleCancel(w, r) })
+	router.Post("/api/outlook/accounts/{id}/grok-login", func(w http.ResponseWriter, r *http.Request) { srv.grokWebLogins.handleStart(w, r) })
+	router.Get("/api/grok-login/{id}", func(w http.ResponseWriter, r *http.Request) { srv.grokWebLogins.handleStatus(w, r) })
+	router.Post("/api/grok-login/{id}/cancel", func(w http.ResponseWriter, r *http.Request) { srv.grokWebLogins.handleCancel(w, r) })
 	router.Post("/api/outlook/accounts/{id}/send", srv.handleAPIOutlookAccountSend)
 	router.Post("/api/outlook/mail/send", srv.handleAPIOutlookMailSend)
 	router.Put("/api/outlook/accounts/{id}", srv.handleAPIOutlookAccountUpdate)
@@ -714,7 +736,7 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			resolved, resolveErr := p.resolveAccountAuth(r.Context(), plan.accountCandidate, plan.apiKeyID)
 			if resolveErr != nil {
 				lastErr = resolveErr
-				p.accounts.MarkFailure(meta.SessionID, plan.effectiveModel, plan.accountCandidate.ID, 0)
+				p.accounts.MarkFailure(meta.SessionID, plan.poolModel(), plan.accountCandidate.ID, 0)
 				if i == len(plans)-1 {
 					status := http.StatusServiceUnavailable
 					var local *localError
@@ -743,7 +765,7 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if refreshed, err := p.grokLogins.EnsureFreshAuth(r.Context(), xaiAccount); err != nil {
 				log.Printf("refresh xai account %d: %v", xaiAccount.ID, err)
 				lastErr = err
-				p.accounts.MarkFailure(meta.SessionID, plan.effectiveModel, xaiPID, 0)
+				p.accounts.MarkFailure(meta.SessionID, plan.poolModel(), xaiPID, 0)
 				if i == len(plans)-1 {
 					p.finishLocalError(w, r, start, &plan, provider, http.StatusServiceUnavailable, err.Error(), recordedReqBody, effectiveModel, !isProbe)
 					return
@@ -778,7 +800,7 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if refreshed, err := p.geminiLogins.EnsureFreshAuth(r.Context(), geminiAccount); err != nil {
 				log.Printf("refresh gemini account %d: %v", geminiAccount.ID, err)
 				lastErr = err
-				p.accounts.MarkFailure(meta.SessionID, plan.effectiveModel, geminiPID, 0)
+				p.accounts.MarkFailure(meta.SessionID, plan.poolModel(), geminiPID, 0)
 				if i == len(plans)-1 {
 					p.finishLocalError(w, r, start, &plan, provider, http.StatusServiceUnavailable, err.Error(), recordedReqBody, effectiveModel, !isProbe)
 					return
@@ -917,7 +939,7 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			resp.Body = rebuilt
 			if failed {
 				streamFailed = true
-				p.accounts.MarkFailure(meta.SessionID, plan.effectiveModel, plan.accountCandidate.ID, accountCooldown)
+				p.accounts.MarkFailure(meta.SessionID, plan.poolModel(), plan.accountCandidate.ID, accountCooldown)
 				if i < len(plans)-1 {
 					_, _ = io.Copy(io.Discard, resp.Body)
 					_ = resp.Body.Close()
@@ -982,13 +1004,13 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				p.chains.MarkSuccess(plan.chainID, meta.SessionID, plan.route.ID)
 			}
 			if accountMode && plan.accountAuth != nil && !streamFailed {
-				p.accounts.MarkSuccess(meta.SessionID, plan.effectiveModel, plan.accountAuth.AccountDBID)
+				p.accounts.MarkSuccess(meta.SessionID, plan.poolModel(), plan.accountAuth.AccountDBID)
 			}
 			if accountMode && plan.xaiAccountAuth != nil && !streamFailed {
-				p.accounts.MarkSuccess(meta.SessionID, plan.effectiveModel, xaiPoolAccountID(plan.xaiAccountAuth.AccountDBID))
+				p.accounts.MarkSuccess(meta.SessionID, plan.poolModel(), xaiPoolAccountID(plan.xaiAccountAuth.AccountDBID))
 			}
 			if accountMode && plan.geminiAccountAuth != nil && !streamFailed {
-				p.accounts.MarkSuccess(meta.SessionID, plan.effectiveModel, geminiPoolAccountID(plan.geminiAccountAuth.AccountDBID))
+				p.accounts.MarkSuccess(meta.SessionID, plan.poolModel(), geminiPoolAccountID(plan.geminiAccountAuth.AccountDBID))
 			}
 		}
 		break
@@ -1287,13 +1309,14 @@ func (p *proxyServer) accountPlansForRequest(ctx context.Context, r *http.Reques
 	for i := range ordered {
 		account := ordered[i]
 		plans = append(plans, forwardPlan{
-			upstreamURL:      upstreamURL,
-			upstreamHost:     upstreamTarget.Host,
-			forwardBody:      forwardBody,
-			effectiveModel:   model,
-			apiKeyID:         apiKeyConfig.ID,
-			accountCandidate: &account,
-			directJSON:       directJSON,
+			upstreamURL:        upstreamURL,
+			upstreamHost:       upstreamTarget.Host,
+			forwardBody:        forwardBody,
+			effectiveModel:     model,
+			accountStickyModel: model,
+			apiKeyID:           apiKeyConfig.ID,
+			accountCandidate:   &account,
+			directJSON:         directJSON,
 		})
 	}
 	return plans, true, nil
@@ -1323,7 +1346,7 @@ func (p *proxyServer) geminiAccountPlansForRequest(ctx context.Context, r *http.
 			reqModel = account.SelectedModel
 		}
 		prepared := prepareGeminiProxyBody(reqProtocol, reqBody, reqModel)
-		plans = append(plans, forwardPlan{upstreamURL: "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse", upstreamHost: "daily-cloudcode-pa.googleapis.com", forwardBody: prepared.Body, effectiveModel: prepared.Model, apiKeyID: apiKeyID, geminiAccountCandidate: &account, adaptTarget: "gemini_responses", adaptState: prepared.State, directJSON: !clientWantsSSE(reqBody)})
+		plans = append(plans, forwardPlan{upstreamURL: "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse", upstreamHost: "daily-cloudcode-pa.googleapis.com", forwardBody: prepared.Body, effectiveModel: prepared.Model, accountStickyModel: model, apiKeyID: apiKeyID, geminiAccountCandidate: &account, adaptTarget: "gemini_responses", adaptState: prepared.State, directJSON: !clientWantsSSE(reqBody)})
 	}
 	return plans, true, nil
 }
@@ -1357,6 +1380,7 @@ func (p *proxyServer) xaiAccountPlansForRequest(ctx context.Context, r *http.Req
 			upstreamHost:        base.Host,
 			forwardBody:         forwardBody,
 			effectiveModel:      effectiveModel,
+			accountStickyModel:  model,
 			apiKeyID:            apiKeyID,
 			xaiAccountCandidate: &account,
 			directJSON:          false,
@@ -1556,13 +1580,13 @@ func (p *proxyServer) markAttemptFailure(chainMode, accountMode bool, plan forwa
 		p.chains.MarkFailure(plan.chainID, sessionID, plan.route.ID)
 	}
 	if accountMode && plan.accountCandidate != nil {
-		p.accounts.MarkFailure(sessionID, plan.effectiveModel, plan.accountCandidate.ID, cooldown)
+		p.accounts.MarkFailure(sessionID, plan.poolModel(), plan.accountCandidate.ID, cooldown)
 	}
 	if accountMode && plan.xaiAccountCandidate != nil {
-		p.accounts.MarkFailure(sessionID, plan.effectiveModel, xaiPoolAccountID(plan.xaiAccountCandidate.ID), cooldown)
+		p.accounts.MarkFailure(sessionID, plan.poolModel(), xaiPoolAccountID(plan.xaiAccountCandidate.ID), cooldown)
 	}
 	if accountMode && plan.geminiAccountCandidate != nil {
-		p.accounts.MarkFailure(sessionID, plan.effectiveModel, geminiPoolAccountID(plan.geminiAccountCandidate.ID), cooldown)
+		p.accounts.MarkFailure(sessionID, plan.poolModel(), geminiPoolAccountID(plan.geminiAccountCandidate.ID), cooldown)
 	}
 }
 

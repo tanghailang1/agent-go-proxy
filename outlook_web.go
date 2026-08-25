@@ -211,7 +211,12 @@ func (p *proxyServer) handleAPIOutlookAccountRefresh(w http.ResponseWriter, r *h
 // handleAPIOutlookRefreshAll 一键刷新全部:立即返回,刷新在后台并发跑(等价于逐行点「刷新 Token」),
 // 前端轮询 GET /api/outlook/refresh-all 看进度。已有任务在跑时返回 409。
 func (p *proxyServer) handleAPIOutlookRefreshAll(w http.ResponseWriter, r *http.Request) {
-	total, started, err := p.startRefreshAllOutlookTokens(r.Context())
+	ids, err := parseOptionalBatchIDs(r)
+	if err != nil {
+		http.Error(w, "invalid json body", http.StatusBadRequest)
+		return
+	}
+	total, started, err := p.startRefreshAllOutlookTokens(r.Context(), ids)
 	if err != nil {
 		writeJSON(w, nil, err)
 		return
@@ -278,7 +283,7 @@ const outlookHTML = `
     th.col-sel,td.col-sel{width:34px;text-align:center;padding-left:12px;padding-right:6px}
     .row-check,#select-all-page{width:16px;height:16px;cursor:pointer;margin:0;vertical-align:middle}
     .batch-signup-btn{color:#0f8548;border-color:#bfe6cf;background:#f1fbf5;font-weight:600}.batch-signup-btn:hover:not(:disabled){background:#e6f7ee}
-    .batch-login-btn{color:#5a4bc4;border-color:#cfc7f2;background:#f6f4ff;font-weight:600}.batch-login-btn:hover:not(:disabled){background:#efeaff}
+    .batch-login-btn{color:#5a4bc4;border-color:#cfc7f2;background:#f6f4ff;font-weight:600}.batch-login-btn:hover:not(:disabled){background:#efeaff}.batch-grok-login-btn{color:#5a4bc4;border-color:#cfc7f2;background:#f6f4ff;font-weight:600}.batch-grok-login-btn:hover:not(:disabled){background:#efeaff}
     .batch-delete-btn{color:var(--red);border-color:#f0b3b3;background:#fff6f6;font-weight:600}.batch-delete-btn:hover:not(:disabled){background:#fff1f1}
     .batch-outlook-login-btn{color:#0f8548;border-color:#bfe6cf;background:#f1fbf5;font-weight:600}.batch-outlook-login-btn:hover:not(:disabled){background:#e6f7ee}
     /* 过滤栏 */
@@ -333,7 +338,7 @@ const outlookHTML = `
         <div class="fi"><label for="filter-tags">标签</label><input id="filter-tags" type="text" placeholder="包含关键字" autocomplete="off"></div>
         <div class="fi"><label for="filter-codex">Codex</label><select id="filter-codex"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div><div class="fi"><label for="filter-grok">Grok</label><select id="filter-grok"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div>
         <div class="fi"><label for="filter-status">刷新状态</label><select id="filter-status"><option value="">全部</option><option value="ok">正常</option><option value="bad">失败</option><option value="none">未刷新</option></select></div>
-        <div class="fi"><label for="filter-gpt">注册GPT</label><select id="filter-gpt"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div>
+        <div class="fi"><label for="filter-gpt">注册GPT</label><select id="filter-gpt"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div><div class="fi"><label for="filter-grok-signup">注册Grok</label><select id="filter-grok-signup"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div>
         <div class="fi"><label for="filter-date-from">创建时间</label><input id="filter-date-from" type="date" title="起始日期(含)"><span class="filter-dash">~</span><input id="filter-date-to" type="date" title="结束日期(含)"></div>
         <button class="filter-clear" id="filter-clear" type="button">清空</button>
       </div>
@@ -415,7 +420,7 @@ let pageSize=10;             // 每页条数
 let batchRunning=false;       // 批量任务进行中(禁用单账号/批量按钮,避免并发)
 const selectedIds=new Set();  // 已勾选账号 id(字符串),仅当前页有效:翻页/改每页条数即清空
 // 过滤条件:标签(子串)/Codex(是否)/刷新状态,由过滤栏控件驱动。
-const filters={email:'',tags:'',codex:'',grok:'',status:'',gpt:'',dateFrom:'',dateTo:''};
+const filters={email:'',tags:'',codex:'',grok:'',status:'',gpt:'',grokSignup:'',dateFrom:'',dateTo:''};
 function isCodexYes(a){return !!(a.has_codex_account||a.has_gpt_account)}
 function isGptYes(a){return !!(a.registered_gpt_account||a.has_gpt_account)}
 function isGrokYes(a){return !!a.has_grok_account}
@@ -436,6 +441,8 @@ function applyFilters(list){
     if(filters.status&&statusKind(a)!==filters.status)return false;
     if(filters.gpt==='yes'&&!isGptYes(a))return false;
     if(filters.gpt==='no'&&isGptYes(a))return false;
+    if(filters.grokSignup==='yes'&&!isGrokRegistered(a))return false;
+    if(filters.grokSignup==='no'&&isGrokRegistered(a))return false;
     if(filters.dateFrom||filters.dateTo){
       const d=ymd(a.created_at);
       if(!d)return false;
@@ -450,10 +457,11 @@ function emailOf(id){const a=allAccounts.find(x=>String(x.id)===String(id));retu
 function currentPageIds(){const start=(currentPage-1)*pageSize;return viewAccounts.slice(start,start+pageSize).map(a=>String(a.id))}
 function selectedWithPassword(){return selectedInOrder().filter(id=>{const a=allAccounts.find(x=>String(x.id)===String(id));return a&&a.has_password})}
 function updateBatchButtons(){
-  const n=selectedInOrder().length,running=batchRunning||!!gptId||!!grokId||!!currentLoginId;
-  const su=document.getElementById('batch-signup-btn'),gsu=document.getElementById('batch-grok-signup-btn'),lg=document.getElementById('batch-login-btn'),ol=document.getElementById('batch-outlook-login-btn');
+  const n=selectedInOrder().length,running=batchRunning||!!gptId||!!grokId||!!grokLoginId||!!currentLoginId;
+  const su=document.getElementById('batch-signup-btn'),gsu=document.getElementById('batch-grok-signup-btn'),gl=document.getElementById('batch-grok-login-btn'),lg=document.getElementById('batch-login-btn'),ol=document.getElementById('batch-outlook-login-btn');
   if(su){su.textContent='注册GPT'+(n?'（'+n+'）':'');su.disabled=running||!n}
   if(gsu){const gn=selectedInOrder().filter(id=>{const a=allAccounts.find(x=>String(x.id)===String(id));return a&&!isGrokRegistered(a)}).length;gsu.textContent='注册Grok'+(gn?'（'+gn+'）':'');gsu.disabled=running||!gn}
+  if(gl){const gm=selectedWithPassword().length;gl.textContent='登录Grok'+(gm?'（'+gm+'）':'');gl.disabled=running||!gm}
   if(lg){lg.textContent='登录Codex'+(n?'（'+n+'）':'');lg.disabled=running||!n}
   if(ol){const m=selectedWithPassword().length;ol.textContent='登录'+(m?'（'+m+'）':'');ol.disabled=running||!m}
   const del=document.getElementById('batch-delete-btn');
@@ -485,7 +493,6 @@ function rowHtml(item){
       '<button class="send-btn" data-send-id="'+item.id+'" data-email="'+esc(item.email||'')+'" type="button"'+(item.access_token_len?' title="用这个邮箱发一封邮件"':' disabled title="没有 access token，先登录或刷新 Token"')+'>发邮件</button>'+
       ((item.registered_gpt_account||item.has_codex_account||item.has_gpt_account)?'':'<button class="signup-btn" data-signup-id="'+item.id+'" type="button" title="用这个邮箱自动注册 ChatGPT 账号(CDP 自动化)">注册GPT</button>')+
       (isGrokRegistered(item)?'':'<button class="grok-signup-btn signup-btn" data-grok-signup-id="'+item.id+'" type="button" title="用这个邮箱自动注册 Grok 账号">注册Grok</button>')+
-      '<button class="groklogin-btn gptlogin-btn" type="button" disabled title="Grok 登录暂未实现">登录Grok</button>'+
       '<button class="gptlogin-btn" data-gptlogin-id="'+item.id+'" type="button" title="把这个邮箱的 GPT 账号登进 Codex(含手机验证)">登录Codex</button>'+
       '<button class="refresh-btn" data-refresh-id="'+item.id+'" type="button" title="刷新 access + refresh token">刷新 Token</button>'+
       ((item.access_token_len||item.cookie_count)?'<button class="logout-btn" data-logout-id="'+item.id+'" type="button" title="登出：清掉 token 与会话 cookie，之后可重新点「登录」">登出</button>':'')+
@@ -569,7 +576,10 @@ refreshAllBtn.addEventListener('click',async()=>{
   if(refreshAllTimer)return;
   setRefreshAllLabel('启动中…',true);
   try{
-    const rsp=await fetch('/api/outlook/accounts/refresh-all',{method:'POST'});
+    const ids=selectedInOrder();
+    const init={method:'POST'};
+    if(ids&&ids.length){init.headers={'Content-Type':'application/json'};init.body=JSON.stringify({ids})}
+    const rsp=await fetch('/api/outlook/accounts/refresh-all',init);
     if(!rsp.ok&&rsp.status!==409)throw new Error(await rsp.text());
     if(rsp.ok){
       const r=await rsp.json();
@@ -783,7 +793,7 @@ function pollLogin(){
         showLoginBox('登录失败',st.error||st.message||('后端返回状态 '+(st.state||'未知')+'，未给出原因'),false);
       }
     }catch(err){currentLoginId=null;showLoginBox('登录状态查询失败',(err&&err.message)||String(err),false)}
-  },1500);
+  },delay==null?600:delay);
 }
 document.getElementById('account-rows').addEventListener('click',async event=>{
   const button=event.target.closest('.login-btn');if(!button||button.disabled)return;
@@ -840,18 +850,57 @@ function pollGpt(){
 document.getElementById('account-rows').addEventListener('click',async event=>{
   const s=event.target.closest('.signup-btn:not(.grok-signup-btn)'),l=event.target.closest('.gptlogin-btn:not(.groklogin-btn)');
   const btn=s||l;if(!btn||btn.disabled)return;
-  if(gptId||grokId||batchRunning){alert('已有注册/登录任务在进行中，先等它结束。');return}
+  if(gptId||grokId||grokLoginId||batchRunning){alert('已有注册/登录任务在进行中，先等它结束。');return}
   const label=btn.textContent;btn.disabled=true;btn.classList.add('busy');btn.textContent='启动中…';
   try{await startGptTask(s?'signup':'login',btn.dataset.signupId||btn.dataset.gptloginId)}
   catch(err){alert((s?'注册':'登录')+'启动失败：'+err.message)}
   finally{btn.disabled=false;btn.classList.remove('busy');btn.textContent=label}
 });
 document.getElementById('gpt-cancel').addEventListener('click',async()=>{
+  const glid=grokLoginId;grokLoginId=null;clearTimeout(grokLoginTimer);
+  if(glid){await fetch('/api/grok-login/'+glid+'/cancel',{method:'POST'}).catch(()=>{});hideGptBox();return}
   const gid=grokId;grokId=null;clearTimeout(grokTimer);
   if(gid){await fetch('/api/grok-signup/'+gid+'/cancel',{method:'POST'}).catch(()=>{});hideGptBox();return}
   const id=gptId,kind=gptKind;gptId=null;clearTimeout(gptTimer);
   if(id)await fetch('/api/'+(kind==='signup'?'gpt-signup':'gpt-login')+'/'+id+'/cancel',{method:'POST'}).catch(()=>{});
   hideGptBox();
+});
+
+
+// ===== Grok 登录任务：启动 XAI OAuth + 隔离 Chrome 自动完成邮箱登录与授权 =====
+let grokLoginTimer=null,grokLoginId=null;
+async function startGrokLoginTask(id){
+  const rsp=await fetch('/api/outlook/accounts/'+id+'/grok-login',{method:'POST'});
+  if(!rsp.ok)throw new Error(await rsp.text());
+  const st=await rsp.json();
+  grokLoginId=st.id;
+  showGptBox('登录 Grok…',st.message||'启动中…');
+  pollGrokLogin();
+}
+function pollGrokLogin(){
+  clearTimeout(grokLoginTimer);
+  grokLoginTimer=setTimeout(async()=>{
+    if(!grokLoginId)return;
+    try{
+      const rsp=await fetch('/api/grok-login/'+grokLoginId,{cache:'no-store'});
+      if(!rsp.ok)throw new Error(await rsp.text());
+      const st=await rsp.json();
+      if(st.state==='running'){showGptBox('登录 Grok 进行中…',st.message||'');pollGrokLogin();return}
+      grokLoginId=null;
+      showGptBox('登录 Grok：'+(st.state==='completed'?'完成':(st.state==='cancelled'?'已取消':'失败')), st.error||st.message||'');
+      await loadAccounts().catch(()=>{});
+      if(st.state==='completed')setTimeout(hideGptBox,6000);
+    }catch(err){grokLoginId=null;showGptBox('Grok 登录状态查询失败',(err&&err.message)||String(err))}
+  },1500);
+}
+document.getElementById('account-rows').addEventListener('click',async event=>{
+  const btn=event.target.closest('.groklogin-btn');
+  if(!btn||btn.disabled)return;
+  if(gptId||grokId||grokLoginId||batchRunning){alert('已有注册/登录任务在进行中，先等它结束。');return}
+  const label=btn.textContent;btn.disabled=true;btn.classList.add('busy');btn.textContent='启动中…';
+  try{await startGrokLoginTask(btn.dataset.grokloginId)}
+  catch(err){alert('Grok 登录启动失败：'+err.message)}
+  finally{btn.disabled=false;btn.classList.remove('busy');btn.textContent=label}
 });
 
 // ===== Grok 注册任务：调用 grok-signup-automation 脚本，成功后写入 XAI 菜单账号 =====
@@ -862,9 +911,9 @@ async function startGrokSignupTask(id){
   const st=await rsp.json();
   grokId=st.id;
   showGptBox('注册 Grok…',st.message||'启动中…');
-  pollGrokSignup();
+  pollGrokSignup(0);
 }
-function pollGrokSignup(){
+function pollGrokSignup(delay){
   clearTimeout(grokTimer);
   grokTimer=setTimeout(async()=>{
     if(!grokId)return;
@@ -872,18 +921,18 @@ function pollGrokSignup(){
       const rsp=await fetch('/api/grok-signup/'+grokId,{cache:'no-store'});
       if(!rsp.ok)throw new Error(await rsp.text());
       const st=await rsp.json();
-      if(st.state==='running'){showGptBox('注册 Grok 进行中…',st.message||'');pollGrokSignup();return}
+      if(st.state==='running'){showGptBox('注册 Grok 进行中…',st.message||'');pollGrokSignup(600);return}
       grokId=null;
       showGptBox('注册 Grok：'+(st.state==='completed'?'完成':(st.state==='cancelled'?'已取消':'失败')), st.error||st.message||(st.password?('密码：'+st.password):''));
       await loadAccounts().catch(()=>{});
       if(st.state==='completed')setTimeout(hideGptBox,6000);
     }catch(err){grokId=null;showGptBox('Grok 注册状态查询失败',(err&&err.message)||String(err))}
-  },1500);
+  },delay==null?600:delay);
 }
 document.getElementById('account-rows').addEventListener('click',async event=>{
   const btn=event.target.closest('.grok-signup-btn');
   if(!btn||btn.disabled)return;
-  if(gptId||grokId||batchRunning){alert('已有注册/登录任务在进行中，先等它结束。');return}
+  if(gptId||grokId||grokLoginId||batchRunning){alert('已有注册/登录任务在进行中，先等它结束。');return}
   const label=btn.textContent;btn.disabled=true;btn.classList.add('busy');btn.textContent='启动中…';
   try{await startGrokSignupTask(btn.dataset.grokSignupId)}
   catch(err){alert('Grok 注册启动失败：'+err.message)}
@@ -930,6 +979,7 @@ function onFilterChange(){
   filters.grok=document.getElementById('filter-grok').value;
   filters.status=document.getElementById('filter-status').value;
   filters.gpt=document.getElementById('filter-gpt').value;
+  filters.grokSignup=document.getElementById('filter-grok-signup').value;
   filters.dateFrom=document.getElementById('filter-date-from').value;
   filters.dateTo=document.getElementById('filter-date-to').value;
   currentPage=1;renderPage();
@@ -940,6 +990,7 @@ document.getElementById('filter-codex').addEventListener('change',onFilterChange
 document.getElementById('filter-grok').addEventListener('change',onFilterChange);
 document.getElementById('filter-status').addEventListener('change',onFilterChange);
 document.getElementById('filter-gpt').addEventListener('change',onFilterChange);
+document.getElementById('filter-grok-signup').addEventListener('change',onFilterChange);
 document.getElementById('filter-date-from').addEventListener('change',onFilterChange);
 document.getElementById('filter-date-to').addEventListener('change',onFilterChange);
 document.getElementById('filter-clear').addEventListener('click',()=>{
@@ -949,6 +1000,7 @@ document.getElementById('filter-clear').addEventListener('click',()=>{
   document.getElementById('filter-grok').value='';
   document.getElementById('filter-status').value='';
   document.getElementById('filter-gpt').value='';
+  document.getElementById('filter-grok-signup').value='';
   document.getElementById('filter-date-from').value='';
   document.getElementById('filter-date-to').value='';
   onFilterChange();
@@ -967,12 +1019,12 @@ async function awaitGptTask(kind,id){
     const r=await fetch('/api/'+(kind==='signup'?'gpt-signup':'gpt-login')+'/'+taskId,{cache:'no-store'});
     if(!r.ok)throw new Error(await r.text());
     const st=await r.json();
-    if(st.state==='running'){showGptBox(batchTitle,st.message||'');continue}
+    if(st.state==='running'){showGptBox(batchTitle,st.message||'');await sleep(600);continue}
     return st;
   }
 }
 async function runGptBatch(kind){
-  if(batchRunning||gptId||grokId){alert('已有注册/登录任务在进行中，先等它结束。');return}
+  if(batchRunning||gptId||grokId||grokLoginId){alert('已有注册/登录任务在进行中，先等它结束。');return}
   const ids=selectedInOrder();
   if(!ids.length){alert('请先在左侧勾选要处理的账号。');return}
   const label=GPT_LABEL[kind];
@@ -1004,16 +1056,15 @@ async function awaitGrokSignupTask(id){
   if(!rsp.ok)throw new Error(await rsp.text());
   const taskId=(await rsp.json()).id;
   while(true){
-    await sleep(1500);
     const r=await fetch('/api/grok-signup/'+taskId,{cache:'no-store'});
     if(!r.ok)throw new Error(await r.text());
     const st=await r.json();
-    if(st.state==='running'){showGptBox(batchTitle,st.message||'');continue}
+    if(st.state==='running'){showGptBox(batchTitle,st.message||'');await sleep(600);continue}
     return st;
   }
 }
 async function runGrokSignupBatch(){
-  if(batchRunning||gptId||grokId){alert('已有注册/登录任务在进行中，先等它结束。');return}
+  if(batchRunning||gptId||grokId||grokLoginId){alert('已有注册/登录任务在进行中，先等它结束。');return}
   const ids=selectedInOrder().filter(id=>{const a=allAccounts.find(x=>String(x.id)===String(id));return a&&!isGrokRegistered(a)});
   if(!ids.length){alert('勾选账号里没有需要注册 Grok 的邮箱（已注册的会自动跳过）。');return}
   if(!confirm('将对勾选中未注册 Grok 的 '+ids.length+' 个账号按顺序逐个「注册 Grok」。\n已注册 Grok 的账号会跳过。\n确认开始？'))return;
@@ -1036,9 +1087,51 @@ async function runGrokSignupBatch(){
 }
 document.getElementById('batch-grok-signup-btn').addEventListener('click',()=>runGrokSignupBatch());
 
+async function awaitGrokLoginTask(id){
+  const rsp=await fetch('/api/outlook/accounts/'+id+'/grok-login',{method:'POST'});
+  if(!rsp.ok)throw new Error(await rsp.text());
+  const taskId=(await rsp.json()).id;
+  while(true){
+    await sleep(1500);
+    const r=await fetch('/api/grok-login/'+taskId,{cache:'no-store'});
+    if(!r.ok)throw new Error(await r.text());
+    const st=await r.json();
+    if(st.state==='running'){showGptBox(batchTitle,st.message||'');await sleep(600);continue}
+    return st;
+  }
+}
+async function runGrokLoginBatch(){
+  if(batchRunning||gptId||grokId||grokLoginId){alert('已有注册/登录任务在进行中，先等它结束。');return}
+  const ids=selectedWithPassword();
+  const skipped=selectedInOrder().length-ids.length;
+  if(!ids.length){alert('勾选的账号里没有保存了密码、可自动登录 Grok 的账号。');return}
+  let tip='将对勾选中保存了密码的 '+ids.length+' 个账号,按顺序逐个自动登录 Grok/xAI。';
+  if(skipped)tip+='\n(另有 '+skipped+' 个没保存密码,已跳过)';
+  tip+='\n每个账号都会打开新的隔离 Chrome；失败会记录并继续下一个。\n确认开始？';
+  if(!confirm(tip))return;
+  batchRunning=true;updateBatchButtons();
+  const results=[];
+  for(let i=0;i<ids.length;i++){
+    const id=ids[i];batchTitle='批量登录 Grok '+(i+1)+'/'+ids.length+'：'+emailOf(id);
+    showGptBox(batchTitle,'启动中…');
+    try{const st=await awaitGrokLoginTask(id);results.push({email:emailOf(id),state:st.state,error:st.error||st.message||''})}
+    catch(err){results.push({email:emailOf(id),state:'error',error:(err&&err.message)||String(err)})}
+    await loadAccounts().catch(()=>{});
+  }
+  batchRunning=false;updateBatchButtons();
+  const ok=results.filter(r=>r.state==='completed').length;
+  const bad=results.filter(r=>r.state!=='completed');
+  showGptBox('批量登录 Grok 完成','成功 '+ok+' · 失败 '+bad.length);
+  let msg='批量登录 Grok 完成：\n成功 '+ok+' 个，失败 '+bad.length+' 个。';
+  if(bad.length)msg+='\n\n失败：\n'+bad.map(r=>'· '+r.email+'：'+(r.error||r.state)).join('\n');
+  alert(msg);
+}
+const batchGrokLoginBtn=document.getElementById('batch-grok-login-btn');if(batchGrokLoginBtn)batchGrokLoginBtn.addEventListener('click',()=>runGrokLoginBatch());
+
+
 // ===== 批量删除:对勾选账号逐个调 DELETE(含 token 与 cookie)=====
 document.getElementById('batch-delete-btn').addEventListener('click',async()=>{
-  if(batchRunning||gptId||grokId||currentLoginId){alert('已有登录或批量任务在进行中，先等它结束。');return}
+  if(batchRunning||gptId||grokId||grokLoginId||currentLoginId){alert('已有登录或批量任务在进行中，先等它结束。');return}
   const ids=selectedInOrder();if(!ids.length)return;
   if(!confirm('确认删除勾选的 '+ids.length+' 个账号（含 token 与 cookie）吗？此操作不可撤销。'))return;
   const del=document.getElementById('batch-delete-btn');
@@ -1076,7 +1169,7 @@ async function awaitOutlookLogin(id){
   }finally{if(batchLoginTaskId===taskId)batchLoginTaskId=null}
 }
 async function runLoginBatch(){
-  if(batchRunning||gptId||grokId||currentLoginId){alert('已有登录或批量任务在进行中，先等它结束。');return}
+  if(batchRunning||gptId||grokId||grokLoginId||currentLoginId){alert('已有登录或批量任务在进行中，先等它结束。');return}
   const ids=selectedWithPassword();
   const skipped=selectedInOrder().length-ids.length;
   if(!ids.length){alert('勾选的账号里没有保存了密码、可自动登录的账号。');return}

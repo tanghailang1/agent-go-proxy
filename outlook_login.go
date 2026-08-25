@@ -254,11 +254,13 @@ func (m *outlookLoginManager) run(ctx context.Context, id, email, password strin
 	// 自动模式:先按 DOM 状态机填表。撞到人机验证/两步验证/未识别页面时不算失败,
 	// 把原因显示到页面上、窗口留着,下面照常回落到手动等待,由用户接管完成。
 	autoLoggedIn := false
+	mailTabOpened := false // 自动流程过验证码后已在后台并行开好邮箱页时置真,下面不再重复开
 	if auto {
 		m.setState(id, "waiting", "正在自动登录…")
 		result, autoErr := startOutlookAutoLogin(ctx, session, email, password, func(message string) {
 			m.setState(id, "waiting", message)
 		})
+		mailTabOpened = result.MailTabOpened
 		switch {
 		case autoErr != nil:
 			m.setState(id, "waiting", "自动登录无法启动（"+autoErr.Error()+"），请在窗口里手动完成登录")
@@ -285,11 +287,14 @@ func (m *outlookLoginManager) run(ctx context.Context, id, email, password strin
 
 	// 打开一次邮箱页触发 Outlook 域会话建立即可,不要等 account.microsoft.com 首页或邮箱页
 	// 完全加载。静默授权主要依赖 login/account 域 cookie;等完整邮箱加载会在成功后白白卡几十秒。
-	openCtx, cancelOpen := context.WithTimeout(ctx, 15*time.Second)
-	if err := session.OpenTab(openCtx, outlookMailboxURL); err != nil {
-		log.Printf("outlook login: 打开邮箱页失败(忽略): %v", err)
+	// 若自动流程过验证码时已在后台并行开好邮箱页(mailTabOpened),这里就不再重复开。
+	if !mailTabOpened {
+		openCtx, cancelOpen := context.WithTimeout(ctx, 15*time.Second)
+		if err := session.OpenTab(openCtx, outlookMailboxURL); err != nil {
+			log.Printf("outlook login: 打开邮箱页失败(忽略): %v", err)
+		}
+		cancelOpen()
 	}
-	cancelOpen()
 	_ = sleepCtx(ctx, 1200*time.Millisecond)
 
 	callCtx, cancelCall := context.WithTimeout(ctx, 20*time.Second)

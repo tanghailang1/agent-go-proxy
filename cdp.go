@@ -43,8 +43,10 @@ func (e *cdpError) Error() string { return fmt.Sprintf("CDP 错误 %d: %s", e.Co
 // chromeSession 是一个由本进程拉起、带独立 user-data-dir 的 Chrome 实例。
 type chromeSession struct {
 	cmd     *exec.Cmd
-	in      *os.File // 本进程写 → Chrome 的 fd3
-	out     *os.File // Chrome 的 fd4 → 本进程读
+	in      *os.File // 管道模式:本进程写 → Chrome 的 fd3
+	out     *os.File // 管道模式:Chrome 的 fd4 → 本进程读
+	ws      *wsConn  // 端口模式:浏览器级 webSocketDebuggerUrl 直连(Outlook 用,便于直连 OOPIF)
+	port    int      // 端口模式:--remote-debugging-port 端口,供 /json/list 找 OOPIF
 	profile string
 
 	mu      sync.Mutex
@@ -100,17 +102,78 @@ func chromeExecutable() string {
 	return ""
 }
 
-// launchChrome 用独立的临时 profile 启动一个可见的 Chrome 窗口并接上 CDP 管道(OUTLOOK 登录用)。
+// launchChrome 用独立的临时 profile 启动一个可见的 Chrome 窗口(OUTLOOK 登录用)。
+// 走**端口 + 浏览器级 WebSocket**(不是管道):这样人机验证时才能拿到验证码 OOPIF 的
+// webSocketDebuggerUrl 去直连按压(见 pressCaptchaOOPIF)——管道模式拿不到 OOPIF 的 ws,
+// 而 CDP 合成鼠标只有直连 OOPIF 那条 ws 才进得去(顶层派发要窗口聚焦、不稳)。
 func launchChrome(startURL string) (*chromeSession, error) {
-	return launchChromeWith(startURL, "agent-go-proxy-outlook-login-", []string{
+	return launchChromePortWith(startURL, "agent-go-proxy-outlook-login-", []string{
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-background-networking",
 		"--disable-save-password-bubble",
 		"--disable-features=PasswordManagerOnboarding,PasswordLeakDetection,AutofillEnableAccountWalletStorage,AutofillServerCommunication",
+		"--remote-allow-origins=*", // 端口模式必须,否则 ws 握手被拒
 		"--proxy-server=" + scopedLocalProxyURL, // 与 GPT/OPENAI 登录一致,Outlook 登录浏览器也走固定本地代理 7899
 		"--window-size=1120,860",
 	})
+}
+
+// launchChromePortWith 端口模式启动:--remote-debugging-port + 浏览器级 WS 直连,
+// 返回的 chromeSession 上层用法与管道模式完全一致(Target.getTargets / AttachPage 等),
+// 只是传输换成 WS,并带上 port 供 /json/list 找 OOPIF。
+func launchChromePortWith(startURL, profilePrefix string, flags []string) (*chromeSession, error) {
+	binary := chromeExecutable()
+	if binary == "" {
+		return nil, errors.New("没找到 Chrome,可用环境变量 CHROME_PATH 指定可执行文件路径")
+	}
+	port, err := freeTCPPort()
+	if err != nil {
+		return nil, err
+	}
+	profile, err := os.MkdirTemp("", profilePrefix)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeChromeAutomationPrefs(profile); err != nil {
+		_ = os.RemoveAll(profile)
+		return nil, err
+	}
+	args := append([]string{
+		"--user-data-dir=" + profile,
+		fmt.Sprintf("--remote-debugging-port=%d", port),
+	}, flags...)
+	args = append(args, startURL)
+	cmd := exec.Command(binary, args...)
+	cmd.Env = withoutProxyEnv(os.Environ())
+	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(profile)
+		return nil, fmt.Errorf("启动 Chrome 失败: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	wsURL, err := waitBrowserWebSocketURL(ctx, port, 20*time.Second)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = os.RemoveAll(profile)
+		return nil, fmt.Errorf("等 Chrome CDP 就绪失败: %w", err)
+	}
+	ws, err := wsDial(wsURL)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = os.RemoveAll(profile)
+		return nil, fmt.Errorf("连浏览器 WS 失败: %w", err)
+	}
+	session := &chromeSession{
+		cmd:     cmd,
+		ws:      ws,
+		port:    port,
+		profile: profile,
+		pending: make(map[int]chan cdpMessage),
+		done:    make(chan struct{}),
+	}
+	go session.readLoop()
+	return session, nil
 }
 
 // launchChromeWith 是 launchChrome 的可定制版本:调用方给中间那段启动参数,pipe/profile/startURL 仍由本函数管。
@@ -203,6 +266,16 @@ func writeChromeAutomationPrefs(profile string) error {
 
 func (s *chromeSession) readLoop() {
 	defer close(s.done)
+	// 端口模式:浏览器级 WS 每次 ReadText 一条完整 JSON;管道模式:\0 分隔。
+	if s.ws != nil {
+		for {
+			raw, err := s.ws.ReadText()
+			if err != nil {
+				return
+			}
+			s.dispatch(raw)
+		}
+	}
 	reader := bufio.NewReaderSize(s.out, 1<<20)
 	for {
 		raw, err := reader.ReadBytes(0)
@@ -212,17 +285,22 @@ func (s *chromeSession) readLoop() {
 		if len(raw) <= 1 {
 			continue
 		}
-		var m cdpMessage
-		if json.Unmarshal(raw[:len(raw)-1], &m) != nil || m.ID == 0 {
-			continue // 解析不了的、或没有 id 的(事件)一律忽略
-		}
-		s.mu.Lock()
-		ch := s.pending[m.ID]
-		delete(s.pending, m.ID)
-		s.mu.Unlock()
-		if ch != nil {
-			ch <- m
-		}
+		s.dispatch(raw[:len(raw)-1])
+	}
+}
+
+// dispatch 把一条 CDP 应答按 id 投递给等待方;没有 id 的(事件)忽略。
+func (s *chromeSession) dispatch(raw []byte) {
+	var m cdpMessage
+	if json.Unmarshal(raw, &m) != nil || m.ID == 0 {
+		return
+	}
+	s.mu.Lock()
+	ch := s.pending[m.ID]
+	delete(s.pending, m.ID)
+	s.mu.Unlock()
+	if ch != nil {
+		ch <- m
 	}
 }
 
@@ -249,7 +327,11 @@ func (s *chromeSession) callSession(ctx context.Context, sessionID, method strin
 	if err != nil {
 		return err
 	}
-	if _, err := s.in.Write(append(raw, 0)); err != nil {
+	if s.ws != nil {
+		if err := s.ws.WriteText(raw); err != nil {
+			return fmt.Errorf("写 CDP WebSocket 失败: %w", err)
+		}
+	} else if _, err := s.in.Write(append(raw, 0)); err != nil {
 		return fmt.Errorf("写 CDP 管道失败: %w", err)
 	}
 
@@ -448,6 +530,15 @@ func (p *cdpPage) BringToFront(ctx context.Context) error {
 	return p.call(ctx, "Page.bringToFront", nil, nil)
 }
 
+// Detach 释放这个 attach 出来的 session。人机验证按压会反复 attach 同一个 OOPIF,
+// 不释放会让 session 越积越多,故用完即 detach(失败不致命)。
+func (p *cdpPage) Detach(ctx context.Context) {
+	if p == nil || p.sessionID == "" {
+		return
+	}
+	_ = p.session.call(ctx, "Target.detachFromTarget", map[string]any{"sessionId": p.sessionID}, nil)
+}
+
 func (s *chromeSession) UserAgent(ctx context.Context) (string, error) {
 	var result struct {
 		UserAgent string `json:"userAgent"`
@@ -484,8 +575,15 @@ func (s *chromeSession) Close() {
 		_ = s.cmd.Process.Kill()
 		<-exited
 	}
-	s.in.Close()
-	s.out.Close()
+	if s.in != nil {
+		s.in.Close()
+	}
+	if s.out != nil {
+		s.out.Close()
+	}
+	if s.ws != nil {
+		s.ws.Close()
+	}
 	if s.profile != "" {
 		_ = os.RemoveAll(s.profile)
 	}

@@ -260,8 +260,13 @@ func launchGPTChrome(ctx context.Context, startURL string) (*gptChrome, error) {
 		"--no-default-browser-check",
 		"--disable-sync",
 		"--disable-default-apps",
+		"--disable-component-update",
+		"--disable-background-networking",
 		"--disable-save-password-bubble",
-		"--disable-features=PasswordManagerOnboarding,PasswordLeakDetection,AutofillEnableAccountWalletStorage,AutofillServerCommunication",
+		"--disable-password-manager-reauthentication",
+		"--disable-features=PasswordManagerOnboarding,PasswordLeakDetection,PasswordManager,AutofillEnableAccountWalletStorage,AutofillServerCommunication,AutofillAddressSavePrompt,AutofillCreditCardUpload,AutofillCreditCardSavePrompt",
+		"--password-store=basic",
+		"--use-mock-keychain",
 		"--remote-allow-origins=*",
 		"--proxy-server="+scopedLocalProxyURL,
 		fmt.Sprintf("--remote-debugging-port=%d", port),
@@ -454,6 +459,179 @@ func (c *gptChrome) kill() {
 }
 
 // freeTCPPort 让内核分配一个空闲端口(与 skill 的 find_free_port 一致)。
+// wsCDPCall 在一条我们独占的 wsConn 上做一次同步 CDP 调用:写命令、读到匹配 id 的应答。
+// 期间的事件帧(无 id / id 不匹配)直接跳过。仅用于一次性独占连接(验证码 OOPIF)。
+func wsCDPCall(ws *wsConn, id int, method string, params any, out any, timeout time.Duration) error {
+	raw, err := json.Marshal(cdpMessage{ID: id, Method: method, Params: params})
+	if err != nil {
+		return err
+	}
+	if err := ws.WriteText(raw); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(timeout)
+	_ = ws.conn.SetReadDeadline(deadline)
+	defer ws.conn.SetReadDeadline(time.Time{})
+	for {
+		msg, err := ws.ReadText()
+		if err != nil {
+			return err
+		}
+		var m cdpMessage
+		if json.Unmarshal(msg, &m) != nil || m.ID != id {
+			continue
+		}
+		if m.Error != nil {
+			return m.Error
+		}
+		if out != nil && len(m.Result) > 0 {
+			return json.Unmarshal(m.Result, out)
+		}
+		return nil
+	}
+}
+
+// pressCaptchaOOPIF 照 outlook-signup-automation skill 的做法按 Microsoft/PerimeterX 的
+// 「Press and hold」:直连验证码那个跨进程 OOPIF(hsprotect)自己的 webSocketDebuggerUrl,
+// 在 **frame 本地坐标** 上对 #px-captcha 中心派发鼠标事件(不带 pointerType、按住时做微小
+// 位移)。这条路**不依赖窗口焦点**,是每次都能按到、进度条能走的关键;顶层页面派发要窗口
+// 在最前、并不稳。返回 pressed=true 表示确实按了一次。
+func pressCaptchaOOPIF(port int, holdSeconds float64, note func(string)) (bool, error) {
+	if port == 0 {
+		return false, errors.New("无调试端口(非端口模式?)")
+	}
+	// 1) /json/list 找验证码 OOPIF(hsprotect/px-cdn/captcha)的 ws。
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/list", port))
+	if err != nil {
+		return false, err
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
+	var targets []struct {
+		Type  string `json:"type"`
+		URL   string `json:"url"`
+		WSURL string `json:"webSocketDebuggerUrl"`
+	}
+	if json.Unmarshal(body, &targets) != nil {
+		return false, errors.New("解析 /json/list 失败")
+	}
+	// 收集所有候选 OOPIF ws。注意会有**两个** hsprotect target:一个是 0×0 的幌子、
+	// 一个才是真的(#px-captcha 有尺寸)。必须逐个探测,按到有可用 #px-captcha 的那个,
+	// 不能只取第一个(取错就一直"没反应")。
+	var wsURLs []string
+	for _, t := range targets {
+		if t.Type != "iframe" || t.WSURL == "" {
+			continue
+		}
+		u := strings.ToLower(t.URL)
+		if strings.Contains(u, "hsprotect.net") || strings.Contains(u, "px-cdn.net") || strings.Contains(u, "captcha") {
+			wsURLs = append(wsURLs, t.WSURL)
+		}
+	}
+	if len(wsURLs) == 0 {
+		// 验证码 OOPIF 还没挂上(可能刚过/正在 hydrate),交由外层重试。
+		return false, nil
+	}
+	for _, wsURL := range wsURLs {
+		pressed, err := pressOneCaptchaOOPIF(wsURL, holdSeconds, note)
+		if err != nil {
+			// 这个 target 出错就试下一个,别整体失败。
+			continue
+		}
+		if pressed {
+			return true, nil
+		}
+		// pressed=false:这个 target 的 #px-captcha 不可用(多半是 0×0 幌子),试下一个。
+	}
+	return false, nil
+}
+
+// pressOneCaptchaOOPIF 对单个 hsprotect OOPIF ws:找 #px-captcha,可用就按一次并返回 true;
+// 不可用(0×0 幌子 / 未 hydrate)返回 false。
+func pressOneCaptchaOOPIF(wsURL string, holdSeconds float64, note func(string)) (bool, error) {
+	ws, err := wsDial(wsURL)
+	if err != nil {
+		return false, err
+	}
+	defer ws.Close()
+	id := 0
+	next := func() int { id++; return id }
+	_ = wsCDPCall(ws, next(), "Runtime.enable", nil, nil, 5*time.Second)
+
+	// 在 OOPIF 内找 #px-captcha 中心(frame 本地坐标),等它 hydrate 到可用尺寸。
+	findExpr := `(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  for (let i = 0; i < 12; i++) {
+    const px = document.querySelector('#px-captcha');
+    if (px && innerWidth > 0) {
+      const r = px.getBoundingClientRect();
+      const cs = getComputedStyle(px);
+      const vis = r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none';
+      if (vis && r.width >= 300 && r.height >= 40 && r.top >= 15) {
+        return {found: true, x: r.left + r.width/2, y: r.top + r.height/2, w: r.width, h: r.height};
+      }
+    }
+    await sleep(250);
+  }
+  return {found: false};
+})()`
+	var box struct {
+		Result struct {
+			Value struct {
+				Found bool    `json:"found"`
+				X     float64 `json:"x"`
+				Y     float64 `json:"y"`
+				W     float64 `json:"w"`
+				H     float64 `json:"h"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if err := wsCDPCall(ws, next(), "Runtime.evaluate", map[string]any{
+		"expression": findExpr, "returnByValue": true, "awaitPromise": true,
+	}, &box, 8*time.Second); err != nil {
+		return false, err
+	}
+	el := box.Result.Value
+	if !el.Found {
+		return false, nil // 这个 target 不可用(0×0 幌子 / 未就绪)
+	}
+	x, y := el.X, el.Y
+	if note != nil {
+		note(fmt.Sprintf("按住人机验证按钮 %.0f 秒…", holdSeconds))
+	}
+
+	// frame 本地坐标派发:mouseMoved → mousePressed(不带 pointerType)→ 按住(微小位移)→ mouseReleased。
+	mouse := func(typ string, mx, my float64, buttons int) error {
+		p := map[string]any{"type": typ, "x": mx, "y": my, "button": "left", "buttons": buttons}
+		if buttons == 0 && typ == "mouseMoved" {
+			p["button"] = "none"
+		}
+		if typ == "mousePressed" || typ == "mouseReleased" {
+			p["clickCount"] = 1
+		}
+		return wsCDPCall(ws, next(), "Input.dispatchMouseEvent", p, nil, 3*time.Second)
+	}
+	_ = mouse("mouseMoved", x, y, 0)
+	time.Sleep(300 * time.Millisecond)
+	if err := mouse("mousePressed", x, y, 1); err != nil {
+		return false, err
+	}
+	deadline := time.Now().Add(time.Duration(holdSeconds * float64(time.Second)))
+	tick := 0
+	for time.Now().Before(deadline) {
+		time.Sleep(250 * time.Millisecond)
+		tick++
+		dx := float64((tick%7)-3) * 0.8
+		dy := float64(((tick*3)%7)-3) * 0.5
+		if err := mouse("mouseMoved", x+dx, y+dy, 1); err != nil {
+			break // 挑战通过/OOPIF 被销毁会断开,正常
+		}
+	}
+	_ = mouse("mouseReleased", x, y, 0)
+	return true, nil
+}
+
 func freeTCPPort() (int, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -461,6 +639,34 @@ func freeTCPPort() (int, error) {
 	}
 	defer l.Close()
 	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+// waitBrowserWebSocketURL 轮询 /json/version,取**浏览器级** webSocketDebuggerUrl。
+// 浏览器级连接等价于管道:可 Target.getTargets / attachToTarget,上层逻辑不变。
+func waitBrowserWebSocketURL(ctx context.Context, port int, timeout time.Duration) (string, error) {
+	deadline := time.Now().Add(timeout)
+	client := &http.Client{Timeout: 3 * time.Second}
+	url := fmt.Sprintf("http://127.0.0.1:%d/json/version", port)
+	for {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if resp, err := client.Do(req); err == nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+			var v struct {
+				WSURL string `json:"webSocketDebuggerUrl"`
+			}
+			if json.Unmarshal(body, &v) == nil && v.WSURL != "" {
+				return v.WSURL, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return "", errors.New("等 /json/version 超时")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // waitPageWebSocketURL 轮询 /json/list,取一个页面目标的 webSocketDebuggerUrl。

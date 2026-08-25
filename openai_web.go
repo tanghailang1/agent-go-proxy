@@ -85,14 +85,23 @@ const openaiQuotaRefreshConcurrency = 3
 // startRefreshAllQuota 列出全部账号并在后台并发刷新它们的额度(等价于逐行点「额度」)。
 // 手动「刷新全部额度」和定时轮询共用这一份;同一时刻只跑一个任务(p.openaiJob 互斥),
 // 重叠触发时 started=false,调用方按需处理(手动→409,定时→跳过本次)。
-func (p *proxyServer) startRefreshAllQuota(ctx context.Context) (total int, started bool, err error) {
+func (p *proxyServer) startRefreshAllQuota(ctx context.Context, onlyIDs []int64) (total int, started bool, err error) {
 	accounts, err := p.store.ListOpenAIAccounts(ctx)
 	if err != nil {
 		return 0, false, err
 	}
+	selected := make(map[int64]bool, len(onlyIDs))
+	for _, id := range onlyIDs {
+		if id > 0 {
+			selected[id] = true
+		}
+	}
 	ids := make([]int64, 0, len(accounts))
 	labels := make(map[int64]string, len(accounts))
 	for _, a := range accounts {
+		if len(selected) > 0 && !selected[a.ID] {
+			continue
+		}
 		ids = append(ids, a.ID)
 		labels[a.ID] = firstNonEmpty(a.Name, a.Email, a.AccountID)
 	}
@@ -128,7 +137,7 @@ func (p *proxyServer) runQuotaAutoRefresh(ctx context.Context) {
 		case <-ticker.C:
 		}
 		if p.quotaAutoRefresh.Load() {
-			if _, started, err := p.startRefreshAllQuota(ctx); err != nil {
+			if _, started, err := p.startRefreshAllQuota(ctx, nil); err != nil {
 				log.Printf("定时刷新额度失败: %v", err)
 			} else if !started {
 				log.Printf("定时刷新额度: 已有刷新任务在进行中，跳过本次")
@@ -166,7 +175,12 @@ func (p *proxyServer) handleAPIOpenAIQuotaAutoRefreshToggle(w http.ResponseWrite
 // handleAPIOpenAIRefreshAllQuota 一键刷新全部账号的额度:立即返回,刷新在后台并发跑
 // (等价于逐行点「额度」),前端轮询 GET /api/openai/refresh-all 看进度。已有任务在跑返回 409。
 func (p *proxyServer) handleAPIOpenAIRefreshAllQuota(w http.ResponseWriter, r *http.Request) {
-	total, started, err := p.startRefreshAllQuota(r.Context())
+	ids, err := parseOptionalBatchIDs(r)
+	if err != nil {
+		http.Error(w, "invalid json body", http.StatusBadRequest)
+		return
+	}
+	total, started, err := p.startRefreshAllQuota(r.Context(), ids)
 	if err != nil {
 		writeJSON(w, nil, err)
 		return
@@ -185,14 +199,28 @@ func (p *proxyServer) handleAPIOpenAIRefreshAllQuotaStatus(w http.ResponseWriter
 // handleAPIOpenAIModelsAll 一键拉取全部账号的模型目录:立即返回,拉取在后台并发跑
 // (等价于逐行点「模型」),前端轮询 GET /api/openai/models-all 看进度。已有任务在跑返回 409。
 func (p *proxyServer) handleAPIOpenAIModelsAll(w http.ResponseWriter, r *http.Request) {
+	onlyIDs, err := parseOptionalBatchIDs(r)
+	if err != nil {
+		http.Error(w, "invalid json body", http.StatusBadRequest)
+		return
+	}
 	accounts, err := p.store.ListOpenAIAccounts(r.Context())
 	if err != nil {
 		writeJSON(w, nil, err)
 		return
 	}
+	selected := make(map[int64]bool, len(onlyIDs))
+	for _, id := range onlyIDs {
+		if id > 0 {
+			selected[id] = true
+		}
+	}
 	ids := make([]int64, 0, len(accounts))
 	labels := make(map[int64]string, len(accounts))
 	for _, a := range accounts {
+		if len(selected) > 0 && !selected[a.ID] {
+			continue
+		}
 		ids = append(ids, a.ID)
 		labels[a.ID] = firstNonEmpty(a.Name, a.Email, a.AccountID)
 	}
@@ -763,7 +791,10 @@ function setupBatchButton(opts){
     if(timer)return;
     setLabel('启动中…',true);
     try{
-      const rsp=await fetch(opts.startURL,{method:'POST'});
+      const ids=opts.getIDs?opts.getIDs():[];
+      const init={method:'POST'};
+      if(ids&&ids.length){init.headers={'Content-Type':'application/json'};init.body=JSON.stringify({ids})}
+      const rsp=await fetch(opts.startURL,init);
       if(!rsp.ok&&rsp.status!==409)throw new Error(await rsp.text());
       if(rsp.ok){
         const r=await rsp.json();
@@ -777,8 +808,8 @@ function setupBatchButton(opts){
     if(st&&st.running){setLabel(opts.busyLabel+' '+st.done+'/'+st.total+'…',true);timer=setTimeout(()=>poll(false),2000)}
   }).catch(()=>{});
 }
-setupBatchButton({btnId:'refresh-all-btn',startURL:'/api/openai/accounts/refresh-all',statusURL:'/api/openai/refresh-all',label:'刷新全部额度',busyLabel:'刷新中',doneLabel:'刷新完成'});
-setupBatchButton({btnId:'models-all-btn',startURL:'/api/openai/accounts/models-all',statusURL:'/api/openai/models-all',label:'拉取全部模型',busyLabel:'拉取中',doneLabel:'拉取完成'});
+setupBatchButton({btnId:'refresh-all-btn',startURL:'/api/openai/accounts/refresh-all',statusURL:'/api/openai/refresh-all',label:'刷新全部额度',busyLabel:'刷新中',doneLabel:'刷新完成',getIDs:selectedInOrder});
+setupBatchButton({btnId:'models-all-btn',startURL:'/api/openai/accounts/models-all',statusURL:'/api/openai/models-all',label:'拉取全部模型',busyLabel:'拉取中',doneLabel:'拉取完成',getIDs:selectedInOrder});
 document.getElementById('account-rows').addEventListener('click',async event=>{
   const button=event.target.closest('.delete-btn');
   if(!button||!confirm('确认删除这个 GPT 账号吗？\n\n默认只删除该 GPT 账号的数据库鉴权信息，OUTLOOK 里的同邮箱邮箱记录会保留。'))return;

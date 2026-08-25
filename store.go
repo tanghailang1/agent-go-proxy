@@ -1416,6 +1416,48 @@ func (s *Store) UpsertXAIAccount(ctx context.Context, account XAIAccount) (int64
 // SaveRegisteredXAIAccount 保存 OUTLOOK 页自动注册 Grok 成功后的占位账号。
 // 这时只有邮箱/密码和 Web 侧注册结果,还没有 Grok CLI/OIDC auth.key,所以 available=false,
 // 不参与 API Key 直连调度；之后 XAI 菜单真实登录会复用同邮箱占位行补齐凭证。
+
+// EnsureXAIAccountPasswordPlaceholder 为 OUTLOOK 页“登录Grok”准备 XAI 账号行。
+// 如果同邮箱已经有真实 OIDC/API Key 账号,只补/更新密码,避免再插入 email_signup 占位造成重复行；
+// 如果还没有真实账号,插入或更新 email_signup 占位,等 Grok OAuth 成功后 UpsertXAIAccount 会复用它。
+
+// XAIAccountPasswordByEmail 返回同邮箱 XAI/Grok 账号保存的密码。
+// OUTLOOK 页“登录Grok”优先使用这里的 Grok 密码，避免用 Outlook 密码覆盖注册 Grok 时生成的密码。
+func (s *Store) XAIAccountPasswordByEmail(ctx context.Context, email string) (string, error) {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return "", sql.ErrNoRows
+	}
+	var password string
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(password,'') FROM xai_accounts WHERE email=? AND COALESCE(password,'')<>'' ORDER BY auth_mode<>'email_signup' DESC, updated_at DESC, id DESC LIMIT 1`, email).Scan(&password)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(password), nil
+}
+
+func (s *Store) EnsureXAIAccountPasswordPlaceholder(ctx context.Context, email, password string) error {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return errors.New("XAI 邮箱不能为空")
+	}
+	if len(email) > 320 {
+		return errors.New("XAI 账号邮箱过长")
+	}
+	if len(password) > 512 {
+		return errors.New("XAI 账号密码过长")
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE xai_accounts SET password=?, updated_at=? WHERE email=? AND auth_mode<>'email_signup'`, password, time.Now(), email)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	_, err = s.SaveRegisteredXAIAccount(ctx, email, password, email)
+	return err
+}
+
 func (s *Store) SaveRegisteredXAIAccount(ctx context.Context, email, password, displayName string) (int64, error) {
 	email = strings.TrimSpace(email)
 	if email == "" {
