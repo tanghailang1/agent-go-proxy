@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
@@ -1086,6 +1087,13 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		decodedRespBody = native
 		responseBytes = len(native)
+	} else if plan.adaptTarget == "grok_responses" && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		// Grok 直连:上游已是 Responses 风格 SSE,边流边把降级过的 custom 工具(apply_patch)
+		// 回的 function_call 还原成 Codex 期待的 custom_tool_call。逐事件改写,保持实时流式。
+		decoded, n, err := streamGrokRewrite(w, resp, plan.adaptState)
+		decodedRespBody = decoded
+		responseBytes = n
+		copyErr = err
 	} else if plan.adaptTarget != "" && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		// 适配路径:读完上游 chat 响应,转换回原生协议(SSE/JSON)后一次性回写。
 		native := preparedNative
@@ -1376,7 +1384,13 @@ func (p *proxyServer) xaiAccountPlansForRequest(ctx context.Context, r *http.Req
 	plans := make([]forwardPlan, 0, len(ordered))
 	for i := range ordered {
 		account := ordered[i]
-		forwardBody, effectiveModel := prepareGrokProxyBody(reqProtocol, reqBody, model, account)
+		forwardBody, effectiveModel, adaptState := prepareGrokProxyBody(reqProtocol, reqBody, model, account)
+		// 只有 responses 协议且确有 custom→function 降级时,才挂响应侧改写(把 function_call
+		// 还原成 custom_tool_call)。其余情况保持原有裸透传,不引入额外处理。
+		adaptTarget := ""
+		if reqProtocol == "responses" && adaptState != nil && len(adaptState.CustomToolNames) > 0 {
+			adaptTarget = "grok_responses"
+		}
 		plans = append(plans, forwardPlan{
 			upstreamURL:         buildUpstreamURL(base, r.URL),
 			upstreamHost:        base.Host,
@@ -1385,6 +1399,8 @@ func (p *proxyServer) xaiAccountPlansForRequest(ctx context.Context, r *http.Req
 			accountStickyModel:  model,
 			apiKeyID:            apiKeyID,
 			xaiAccountCandidate: &account,
+			adaptTarget:         adaptTarget,
+			adaptState:          adaptState,
 			directJSON:          false,
 		})
 	}
@@ -2019,11 +2035,12 @@ func (p *proxyServer) prepareCodexBackendBody(body []byte) []byte {
 	return out
 }
 
-func prepareGrokProxyBody(reqProtocol string, body []byte, requestedModel string, account XAIAccount) ([]byte, string) {
+func prepareGrokProxyBody(reqProtocol string, body []byte, requestedModel string, account XAIAccount) ([]byte, string, *adapterState) {
 	model := chooseGrokModel(requestedModel, account)
+	state := &adapterState{CustomToolNames: map[string]bool{}}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(body, &obj); err != nil {
-		return body, model
+		return body, model, state
 	}
 	if model != "" {
 		encoded, _ := json.Marshal(model)
@@ -2044,17 +2061,21 @@ func prepareGrokProxyBody(reqProtocol string, body []byte, requestedModel string
 		if filtered, ok := filterGrokResponseInput(obj["input"]); ok {
 			obj["input"] = filtered
 		}
-		if filtered, ok := filterGrokResponseTools(obj["tools"]); ok {
+		// tools:把 Codex 的 custom(FREEFORM)工具降级成 function,并记录工具名供响应侧还原。
+		if filtered, names, ok := filterGrokResponseTools(obj["tools"]); ok {
 			obj["tools"] = filtered
+			for name := range names {
+				state.CustomToolNames[name] = true
+			}
 		}
 		// 不强制覆盖 stream/store:Codex 自己通常已经是 stream=true/store=false;普通 SDK
 		// 调用 XAI 时也允许按自己的 stream 选择走 Grok 的原生 Responses。
 	}
 	out, err := json.Marshal(obj)
 	if err != nil {
-		return body, model
+		return body, model, state
 	}
-	return out, model
+	return out, model, state
 }
 
 func filterGrokResponseInclude(raw json.RawMessage) (json.RawMessage, bool) {
@@ -2097,17 +2118,35 @@ func filterGrokResponseInput(raw json.RawMessage) (json.RawMessage, bool) {
 	for _, item := range items {
 		var typ string
 		_ = json.Unmarshal(item["type"], &typ)
-		if _, hasEncrypted := item["encrypted_content"]; hasEncrypted {
-			delete(item, "encrypted_content")
-			changed = true
-		}
-		// Grok 会把自己上一轮返回的 reasoning.encrypted_content 当成
-		// OpenAI/Codex compaction blob 解码,第二轮请求直接 400:
-		// "Could not decode the compaction blob"。直连 Grok 时不回放这种
-		// 私有 reasoning item;保留普通 assistant/user/tool 消息即可。
-		if typ == "reasoning" {
+		switch typ {
+		case "reasoning":
+			// 只剥掉 encrypted_content:Grok 会把它当自己的 compaction blob 解码,
+			// 第二轮请求直接 400 "Could not decode the compaction blob"。但 summary/content
+			// 是纯文本推理回放,保留下来让 Grok 拿到上一轮的推理上下文;剥完为空则丢弃。
+			if _, ok := item["encrypted_content"]; ok {
+				delete(item, "encrypted_content")
+				changed = true
+			}
+			if reasoningItemEmpty(item) {
+				changed = true
+				continue
+			}
+			filtered = append(filtered, item)
+			continue
+		case "custom_tool_call":
+			// Codex 会把上一轮执行过的 custom(FREEFORM)工具调用回放进历史,Grok 不认
+			// custom_tool_call 类型,转回 function_call(input 文本包进 arguments)。
+			filtered = append(filtered, customToolCallToFunctionCall(item))
 			changed = true
 			continue
+		case "custom_tool_call_output":
+			filtered = append(filtered, customToolCallOutputToFunctionOutput(item))
+			changed = true
+			continue
+		}
+		if _, ok := item["encrypted_content"]; ok {
+			delete(item, "encrypted_content")
+			changed = true
 		}
 		filtered = append(filtered, item)
 	}
@@ -2119,6 +2158,54 @@ func filterGrokResponseInput(raw json.RawMessage) (json.RawMessage, bool) {
 		return raw, false
 	}
 	return out, true
+}
+
+// reasoningItemEmpty 判断一个 reasoning item 剥掉 encrypted_content 后是否已无内容可回放。
+func reasoningItemEmpty(item map[string]json.RawMessage) bool {
+	hasSummary := false
+	if len(item["summary"]) > 0 {
+		var s []json.RawMessage
+		if json.Unmarshal(item["summary"], &s) == nil && len(s) > 0 {
+			hasSummary = true
+		}
+	}
+	hasContent := false
+	if len(item["content"]) > 0 {
+		var c []json.RawMessage
+		if json.Unmarshal(item["content"], &c) == nil && len(c) > 0 {
+			hasContent = true
+		}
+	}
+	return !hasSummary && !hasContent
+}
+
+// customToolCallToFunctionCall 把 Codex 历史里的 custom_tool_call 转成 Grok 认的 function_call。
+// custom_tool_call.input 是原始文本,function_call.arguments 是 JSON 字符串,统一包成 {"input": <text>}。
+func customToolCallToFunctionCall(item map[string]json.RawMessage) map[string]json.RawMessage {
+	out := map[string]json.RawMessage{"type": json.RawMessage(`"function_call"`)}
+	for _, k := range []string{"call_id", "name", "id", "status"} {
+		if len(item[k]) > 0 {
+			out[k] = item[k]
+		}
+	}
+	var input string
+	_ = json.Unmarshal(item["input"], &input)
+	argObj, _ := json.Marshal(map[string]string{"input": input})
+	argStr, _ := json.Marshal(string(argObj))
+	out["arguments"] = argStr
+	return out
+}
+
+// customToolCallOutputToFunctionOutput 把 custom_tool_call_output 转成 function_call_output。
+// 两者的 output 字段用同一套 wire 编码,只需改 type 并保留 call_id/output。
+func customToolCallOutputToFunctionOutput(item map[string]json.RawMessage) map[string]json.RawMessage {
+	out := map[string]json.RawMessage{"type": json.RawMessage(`"function_call_output"`)}
+	for _, k := range []string{"call_id", "id", "output"} {
+		if len(item[k]) > 0 {
+			out[k] = item[k]
+		}
+	}
+	return out
 }
 
 var grokResponseToolTypes = map[string]bool{
@@ -2134,33 +2221,271 @@ var grokResponseToolTypes = map[string]bool{
 	"shell":              true,
 }
 
-func filterGrokResponseTools(raw json.RawMessage) (json.RawMessage, bool) {
+func filterGrokResponseTools(raw json.RawMessage) (json.RawMessage, map[string]bool, bool) {
+	customNames := map[string]bool{}
 	if len(raw) == 0 {
-		return raw, false
+		return raw, customNames, false
 	}
 	var tools []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &tools); err != nil {
-		return raw, false
+		return raw, customNames, false
 	}
 	filtered := make([]map[string]json.RawMessage, 0, len(tools))
 	changed := false
 	for _, tool := range tools {
 		var typ string
 		_ = json.Unmarshal(tool["type"], &typ)
-		if grokResponseToolTypes[typ] {
+		switch {
+		case typ == "custom":
+			// Grok 的 /v1/responses 不接受 type=custom(Codex 的 FREEFORM 工具,如 apply_patch),
+			// 降级成 function(参数 input:string 承载原始文本)。响应侧再把同名 function_call
+			// 还原成 custom_tool_call,Codex 的 ApplyPatchHandler 才能执行。
+			conv, name := convertCustomToolToFunction(tool)
+			if name != "" {
+				customNames[name] = true
+			}
+			filtered = append(filtered, conv)
+			changed = true
+		case grokResponseToolTypes[typ]:
 			filtered = append(filtered, tool)
-			continue
+		default:
+			// tool_search 等 Grok 不认的类型:删除(本轮不做 tool_search 逆向)。
+			changed = true
 		}
-		changed = true
 	}
 	if !changed {
-		return raw, false
+		return raw, customNames, false
 	}
 	out, err := json.Marshal(filtered)
 	if err != nil {
+		return raw, customNames, false
+	}
+	return out, customNames, true
+}
+
+// convertCustomToolToFunction 把 Codex 的 custom(FREEFORM)工具定义降级成 Grok 认的 function。
+// 原文本参数统一命名为 input;原 description 与 grammar 格式说明并进 input 的 description,
+// 让 Grok 知道 input 就是原始文本(如完整 patch),而不是被 JSON 包裹的结构。
+func convertCustomToolToFunction(tool map[string]json.RawMessage) (map[string]json.RawMessage, string) {
+	var name string
+	_ = json.Unmarshal(tool["name"], &name)
+	var desc string
+	_ = json.Unmarshal(tool["description"], &desc)
+
+	inputDesc := "The raw freeform text payload for this tool. Provide the exact text (for apply_patch, the full patch), NOT wrapped in JSON."
+	if len(tool["format"]) > 0 {
+		inputDesc += " Required syntax/grammar: " + string(tool["format"])
+	}
+	inputProp := map[string]any{"type": "string", "description": inputDesc}
+	params := map[string]any{
+		"type":                 "object",
+		"properties":           map[string]any{"input": inputProp},
+		"required":             []string{"input"},
+		"additionalProperties": false,
+	}
+	paramsJSON, _ := json.Marshal(params)
+
+	out := map[string]json.RawMessage{"type": json.RawMessage(`"function"`)}
+	if len(tool["name"]) > 0 {
+		out["name"] = tool["name"]
+	}
+	if desc != "" {
+		out["description"] = tool["description"]
+	}
+	out["parameters"] = paramsJSON
+	return out, name
+}
+
+// streamGrokRewrite 把 Grok 的 Responses SSE 边流边写回客户端,同时对降级过的 custom 工具
+// (state.CustomToolNames 里记录的名字)把 output_item.added/done 里的 function_call item
+// 还原成 custom_tool_call。逐事件(以空行分隔的块)处理,只在内存里暂存单个事件块,保持实时流式。
+// 返回改写后写给客户端的全文(供入库/日志)与字节数。
+func streamGrokRewrite(w http.ResponseWriter, resp *http.Response, state *adapterState) (string, int, error) {
+	// 若上游压缩,先解压再逐事件改写;改写后写的是明文,响应头去掉 Content-Encoding/Length。
+	var src io.Reader = resp.Body
+	switch strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))) {
+	case "gzip":
+		if gz, err := gzip.NewReader(resp.Body); err == nil {
+			defer gz.Close()
+			src = gz
+		}
+	case "deflate":
+		fr := flate.NewReader(resp.Body)
+		defer fr.Close()
+		src = fr
+	}
+	h := w.Header()
+	copyHeaders(h, resp.Header)
+	h.Del("Content-Encoding")
+	h.Del("Content-Length")
+	w.WriteHeader(resp.StatusCode)
+	flusher, _ := w.(http.Flusher)
+
+	var captured bytes.Buffer
+	total := 0
+	writeBlock := func(b []byte) error {
+		if len(b) == 0 {
+			return nil
+		}
+		captured.Write(b)
+		total += len(b)
+		if _, err := w.Write(b); err != nil {
+			return err
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return nil
+	}
+
+	reader := bufio.NewReader(src)
+	var block bytes.Buffer
+	flushBlock := func() error {
+		if block.Len() == 0 {
+			return nil
+		}
+		out := rewriteGrokEventBlock(block.Bytes(), state)
+		block.Reset()
+		return writeBlock(out)
+	}
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			block.Write(line)
+			if isBlankSSELine(line) {
+				if ferr := flushBlock(); ferr != nil {
+					return captured.String(), total, ferr
+				}
+			}
+		}
+		if err != nil {
+			ferr := flushBlock()
+			if err == io.EOF {
+				return captured.String(), total, ferr
+			}
+			return captured.String(), total, err
+		}
+	}
+}
+
+func isBlankSSELine(line []byte) bool {
+	t := strings.Trim(string(line), "\r\n")
+	return t == ""
+}
+
+// rewriteGrokEventBlock 改写单个 SSE 事件块:当块是 response.output_item.added/done 且其
+// item 是被降级工具的 function_call 时,把 item 还原成 custom_tool_call。其它块原样返回。
+func rewriteGrokEventBlock(block []byte, state *adapterState) []byte {
+	if state == nil || len(state.CustomToolNames) == 0 {
+		return block
+	}
+	if !bytes.Contains(block, []byte("output_item")) {
+		return block
+	}
+	lines := bytes.Split(block, []byte("\n"))
+	changed := false
+	for i, ln := range lines {
+		// 保留行尾的 \r(若有),只在 data 载荷上做改写。
+		cr := ""
+		body := ln
+		if len(body) > 0 && body[len(body)-1] == '\r' {
+			cr = "\r"
+			body = body[:len(body)-1]
+		}
+		trimmed := bytes.TrimLeft(body, " ")
+		if !bytes.HasPrefix(trimmed, []byte("data:")) {
+			continue
+		}
+		payload := bytes.TrimSpace(trimmed[len("data:"):])
+		if len(payload) == 0 || payload[0] != '{' {
+			continue
+		}
+		var ev map[string]json.RawMessage
+		if json.Unmarshal(payload, &ev) != nil {
+			continue
+		}
+		var typ string
+		_ = json.Unmarshal(ev["type"], &typ)
+		if typ != "response.output_item.added" && typ != "response.output_item.done" {
+			continue
+		}
+		newItem, ok := rewriteGrokFunctionItem(ev["item"], state)
+		if !ok {
+			continue
+		}
+		ev["item"] = newItem
+		nb, err := json.Marshal(ev)
+		if err != nil {
+			continue
+		}
+		lines[i] = append([]byte("data: "), append(nb, []byte(cr)...)...)
+		changed = true
+	}
+	if !changed {
+		return block
+	}
+	return bytes.Join(lines, []byte("\n"))
+}
+
+// rewriteGrokFunctionItem 把降级工具的 function_call item 还原成 custom_tool_call:
+// arguments(JSON 字符串 {"input": "..."})里的 input 抽出来当 custom_tool_call.input(原始文本)。
+func rewriteGrokFunctionItem(raw json.RawMessage, state *adapterState) (json.RawMessage, bool) {
+	if len(raw) == 0 {
 		return raw, false
 	}
-	return out, true
+	var item map[string]json.RawMessage
+	if json.Unmarshal(raw, &item) != nil {
+		return raw, false
+	}
+	var typ string
+	_ = json.Unmarshal(item["type"], &typ)
+	if typ != "function_call" {
+		return raw, false
+	}
+	var name string
+	_ = json.Unmarshal(item["name"], &name)
+	if !state.CustomToolNames[name] {
+		return raw, false
+	}
+	out := map[string]json.RawMessage{"type": json.RawMessage(`"custom_tool_call"`)}
+	for _, k := range []string{"call_id", "name", "id", "status"} {
+		if len(item[k]) > 0 {
+			out[k] = item[k]
+		}
+	}
+	input := extractGrokFunctionInput(item["arguments"])
+	ij, _ := json.Marshal(input)
+	out["input"] = ij
+	nb, err := json.Marshal(out)
+	if err != nil {
+		return raw, false
+	}
+	return nb, true
+}
+
+// extractGrokFunctionInput 从 function_call.arguments 抽出原始文本。arguments 通常是被 JSON
+// 编码的字符串 `{"input":"..."}`;兼容直接是对象、或整体就是原始文本的情况。
+func extractGrokFunctionInput(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var argStr string
+	if json.Unmarshal(raw, &argStr) == nil {
+		var m map[string]any
+		if json.Unmarshal([]byte(argStr), &m) == nil {
+			if v, ok := m["input"].(string); ok {
+				return v
+			}
+		}
+		return argStr
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) == nil {
+		if v, ok := m["input"].(string); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 func chooseGrokModel(requested string, account XAIAccount) string {

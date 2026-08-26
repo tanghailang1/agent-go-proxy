@@ -20,6 +20,10 @@ import (
 
 type adapterState struct {
 	Tools map[string]responseToolSpec
+	// CustomToolNames 记录请求侧把 Codex `type=custom`(FREEFORM,如 apply_patch)降级成
+	// function 的工具名。响应侧据此把 Grok 回的同名 function_call 还原成 Codex 期待的
+	// custom_tool_call(否则 Codex 的 ApplyPatchHandler 只认 Custom payload,会判 unsupported)。
+	CustomToolNames map[string]bool
 }
 
 type responseToolSpec struct {
