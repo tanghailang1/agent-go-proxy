@@ -408,14 +408,40 @@ func (c *gptChrome) Char(ctx context.Context, text string) error {
 }
 
 func (c *gptChrome) MouseClick(ctx context.Context, x, y float64) error {
-	params := map[string]any{"x": x, "y": y, "button": "left", "clickCount": 1, "pointerType": "mouse"}
-	if err := c.call(ctx, "Input.dispatchMouseEvent", mergeMaps(params, map[string]any{"type": "mouseMoved"}), nil); err != nil {
+	base := map[string]any{"x": x, "y": y, "button": "left", "clickCount": 1, "pointerType": "mouse"}
+	// 1) 先把指针移到目标(button 空、buttons=0),让 hover 态先建立。
+	if err := c.call(ctx, "Input.dispatchMouseEvent", mergeMaps(base, map[string]any{"type": "mouseMoved", "button": "none", "clickCount": 0, "buttons": 0}), nil); err != nil {
 		return err
 	}
-	if err := c.call(ctx, "Input.dispatchMouseEvent", mergeMaps(params, map[string]any{"type": "mousePressed"}), nil); err != nil {
+	sleepCtx(ctx, 60*time.Millisecond)
+	// 2) 按下:buttons 位掩码带上左键(1),让事件更接近真实指针。
+	if err := c.call(ctx, "Input.dispatchMouseEvent", mergeMaps(base, map[string]any{"type": "mousePressed", "buttons": 1}), nil); err != nil {
 		return err
 	}
-	return c.call(ctx, "Input.dispatchMouseEvent", mergeMaps(params, map[string]any{"type": "mouseReleased"}), nil)
+	// 真人点击有按压时长;瞬时 press/release 有些按钮不响应。
+	sleepCtx(ctx, 80*time.Millisecond)
+	// 3) 抬起:buttons 归 0,与按下同坐标同 clickCount,Chrome 据此合成 click。
+	return c.call(ctx, "Input.dispatchMouseEvent", mergeMaps(base, map[string]any{"type": "mouseReleased", "buttons": 0}), nil)
+}
+
+// MouseMove 只移动指针(不按键),用于点击前铺一段真人式轨迹。
+func (c *gptChrome) MouseMove(ctx context.Context, x, y float64) error {
+	return c.call(ctx, "Input.dispatchMouseEvent", map[string]any{
+		"type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0, "pointerType": "mouse",
+	}, nil)
+}
+
+// MouseApproach 从起点沿直线分几步移动到终点,模拟真人把指针挪过去的过程。
+// CF Turnstile 等会看指针是否有真实移动轨迹,纯瞬移单击容易被判为非真人而忽略。
+func (c *gptChrome) MouseApproach(ctx context.Context, fromX, fromY, toX, toY float64) {
+	const steps = 6
+	for i := 1; i <= steps; i++ {
+		t := float64(i) / float64(steps)
+		x := fromX + (toX-fromX)*t
+		y := fromY + (toY-fromY)*t
+		_ = c.MouseMove(ctx, x, y)
+		sleepCtx(ctx, 25*time.Millisecond)
+	}
 }
 
 func mergeMaps(a, b map[string]any) map[string]any {

@@ -518,6 +518,22 @@ func (a *outlookAutoLogin) findStayYes(ctx context.Context) *domMeta {
 	return a.findMeta(ctx, "stayYes", nil)
 }
 
+// openMailTabOnce 在后台并行打开邮箱页(第二个 tab),幂等,只会真正开一次。
+// 由 stay_signed_in 分支在点了「保持登录状态」Yes 之后调用,确保第二个 tab 一定在
+// KMSI 确认之后才冒出来;没走 KMSI 页的流程仍由 outlook_login.go 成功后兜底开。
+func (a *outlookAutoLogin) openMailTabOnce() {
+	if a.mailTabOpened {
+		return
+	}
+	a.mailTabOpened = true
+	go func() {
+		octx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = a.session.OpenTab(octx, outlookMailboxURL)
+	}()
+	a.note("已在后台并行打开邮箱页…")
+}
+
 func (a *outlookAutoLogin) findPasswordChoice(ctx context.Context) *domMeta {
 	return a.findMeta(ctx, "passwordChoice", nil)
 }
@@ -953,18 +969,9 @@ func (a *outlookAutoLogin) Run(ctx context.Context) outlookAutoResult {
 		if state == "abuse_submit" || state == "abuse_captcha" {
 			a.sawAbuse = true
 		}
-		// 刚过人机验证:此刻登录 cookie 已就绪、页面开始跳 account 落地页。别干等这个重的
-		// account.microsoft.com 首页 waitReady 完再去开邮箱页——立刻在后台把邮箱页开出来,
-		// 让它和落地页**并行**加载,后面抓 token 时两边都好了。只开一次。
-		if a.sawAbuse && !a.mailTabOpened && state != "abuse_submit" && state != "abuse_captcha" && state != "captcha" {
-			a.mailTabOpened = true
-			go func() {
-				octx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				_ = a.session.OpenTab(octx, outlookMailboxURL)
-			}()
-			a.note("已在后台并行打开邮箱页…")
-		}
+		// 邮箱页(第二个 tab)的开启时机见 stay_signed_in 分支:必须等「保持登录状态」页
+		// 点了 Yes、登录会话真正落定之后再并行开,别在人机验证刚过、KMSI 还没确认时就抢开
+		// ——那样第二个 tab 会在 KMSI 页还转圈时冒出来(见排查记录)。
 		// 同一个状态反复出现说明操作没被页面接受,再走下去只是把每步的转场超时耗满。
 		if repeats >= outlookAutoMaxSameState && !isOutlookTerminalState(state) && state != "abuse_submit" && state != "abuse_captcha" && state != "passkey_enroll" {
 			return a.stuckResult(state, snap)
@@ -1081,6 +1088,9 @@ func (a *outlookAutoLogin) Run(ctx context.Context) outlookAutoResult {
 				return outlookAutoResult{State: state, NeedsHuman: true,
 					Message: "「保持登录状态」页无法自动确认，请在窗口里手动继续"}
 			}
+			// KMSI 已点 Yes:登录会话就此落定,才在后台并行开邮箱页,和后续跳转并行加载。
+			// 只开一次。放这里而不是人机验证后,保证第二个 tab 一定在 KMSI 确认之后才冒出来。
+			a.openMailTabOnce()
 			if next, ok := a.waitStateChange(ctx, "stay_signed_in", 8*time.Second); ok && next == "success" {
 				return outlookAutoResult{State: "success", Message: "自动登录成功"}
 			}

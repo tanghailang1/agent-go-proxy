@@ -307,6 +307,17 @@ func (p *accountPool) MarkSuccess(sessionID, model string, accountID int64) {
 	p.mu.Unlock()
 }
 
+// ClearCooldown 主动清掉某个账号(池内 id)的冷却标记。用于手动把账号「启用」回来时,
+// 一并消掉 429/失败留下的内存冷却,让它立刻能重新被调度,而不必干等冷却自然过期。
+func (p *accountPool) ClearCooldown(poolAccountID int64) {
+	if poolAccountID == 0 {
+		return
+	}
+	p.mu.Lock()
+	delete(p.cooldown, poolAccountID)
+	p.mu.Unlock()
+}
+
 // MarkFailure 请求被上游拒绝:账号进入 cooldown 冷却期;若它正是本会话该模型的粘性账号
 // 则解绑,促使下次重新选。cooldown<=0 时按默认时长。
 func (p *accountPool) MarkFailure(sessionID, model string, accountID int64, cooldown time.Duration) {

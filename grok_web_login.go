@@ -369,6 +369,28 @@ func (m *grokWebLoginManager) grokState(ctx context.Context, d *gptDriver) (grok
 	return st, err
 }
 
+// grokInvalidCredential 判定 xAI 登录页是否已明确报"邮箱或密码错误"。
+// 这类失败改不了(邮箱密码来自库,重试也没用),命中即判失败结束任务,别死等超时。
+func grokInvalidCredential(pageText string) bool {
+	t := strings.ToLower(pageText)
+	markers := []string{
+		"错误的邮箱地址或密码",
+		"邮箱地址或密码错误",
+		"邮箱或密码错误",
+		"incorrect email or password",
+		"wrong email or password",
+		"invalid email or password",
+		"email or password is incorrect",
+		"email or password you entered is incorrect",
+	}
+	for _, m := range markers {
+		if strings.Contains(t, strings.ToLower(m)) {
+			return true
+		}
+	}
+	return false
+}
+
 func grokLoginURLPath(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u == nil {
@@ -384,21 +406,32 @@ type grokTurnstileClickPoint struct {
 }
 
 func (m *grokWebLoginManager) clickXAITurnstile(ctx context.Context, d *gptDriver) bool {
-	// Turnstile 有时不会自动出 token，需要点一下可见 checkbox 区域。
-	// 不按文字匹配，直接从 DOM 找 Cloudflare/Turnstile iframe 或 .cf-turnstile 容器，
-	// 点击其左侧 checkbox 常驻区域。
+	// Turnstile 有时不会自动出 token，需要点一下 checkbox。checkbox 在跨域 iframe 内、
+	// 外层读不到它的精确坐标，但 CF managed 组件布局固定:checkbox 在竖直中心、距左约 30px。
+	// 这里优先锁定 CF iframe(而非更宽的外层容器,避免偏移把点击落到 padding 上),
+	// 先把它滚进视口,再返回 checkbox 命中点。不按文字匹配。
 	var p grokTurnstileClickPoint
 	expr := `(()=>{
   const vis=e=>{if(!e)return false;const r=e.getBoundingClientRect(),cs=getComputedStyle(e);return r.width>20&&r.height>20&&cs.display!=='none'&&cs.visibility!=='hidden'&&r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth};
-  const candidates=[...document.querySelectorAll('iframe[src*="challenges.cloudflare.com"],iframe[src*="turnstile"],.cf-turnstile,[data-sitekey]')].filter(vis);
-  if(!candidates.length)return {ok:false};
-  candidates.sort((a,b)=>{const ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();return (rb.width*rb.height)-(ra.width*ra.height)});
-  const e=candidates[0],r=e.getBoundingClientRect();
-  return {ok:true,x:r.left+Math.min(42,Math.max(24,r.width*0.08)),y:r.top+r.height/2};
+  // 优先真正的 CF iframe;拿不到再退回 .cf-turnstile/[data-sitekey] 容器。
+  let e=[...document.querySelectorAll('iframe[src*="challenges.cloudflare.com"],iframe[src*="turnstile"]')].filter(vis)
+        .sort((a,b)=>{const ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();return (rb.width*rb.height)-(ra.width*ra.height)})[0];
+  if(!e){e=[...document.querySelectorAll('.cf-turnstile,[data-sitekey]')].filter(vis)
+        .sort((a,b)=>{const ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();return (rb.width*rb.height)-(ra.width*ra.height)})[0];}
+  if(!e)return {ok:false};
+  e.scrollIntoView({block:'center',inline:'center'});
+  const r=e.getBoundingClientRect();
+  // checkbox 命中点:距容器左边 ~30px(限制在容器宽度内),竖直居中。
+  const x=r.left+Math.max(24,Math.min(34,r.width*0.5));
+  const y=r.top+r.height/2;
+  return {ok:true,x:x,y:y};
 })()`
 	if err := d.chrome.Evaluate(ctx, expr, &p); err != nil || !p.OK {
 		return false
 	}
+	// 先把指针从组件左上方一点真人式挪到 checkbox,再点击,帮助通过 CF 的指针轨迹检测。
+	d.chrome.MouseApproach(ctx, p.X-120, p.Y-40, p.X, p.Y)
+	sleepCtx(ctx, 60*time.Millisecond)
 	return d.chrome.MouseClick(ctx, p.X, p.Y) == nil
 }
 
@@ -445,35 +478,14 @@ func (m *grokWebLoginManager) clickXAIConsentAllow(ctx context.Context, d *gptDr
   return row[0]?.e || null;
   function colorDarkness(c){const m=String(c||'').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);if(!m)return 0;return 255-((+m[1])+(+m[2])+(+m[3]))/3;}
 })()`
-	if d.mouseClickFind(ctx, findAllow) {
-		return true
-	}
-	// 兜底仍然只用同一个结构选择器触发 DOM click，不使用任何文本。
-	var ok bool
-	expr := `(()=>{
-  const vis=e=>{if(!e)return false;const r=e.getBoundingClientRect(),cs=getComputedStyle(e);return r.width>80&&r.height>30&&cs.display!=='none'&&cs.visibility!=='hidden'&&cs.pointerEvents!=='none'&&r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth};
-  const rect=e=>{const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,left:r.left,top:r.top,right:r.right,bottom:r.bottom,w:r.width,h:r.height}};
-  const oauth = document.querySelector('input[name="client_id"][value="b1a00492-073a-47ea-816f-4c329264a828"]') || document.querySelector('input[name="client_id"]');
-  if(!oauth) return false;
-  const all=[...document.querySelectorAll('button,input[type=submit],input[type=button],[role="button"]')]
-    .filter(vis).map(e=>({e,...rect(e),cs:getComputedStyle(e)}))
-    .filter(o=>o.w>=180 && o.h>=38 && o.y>innerHeight*0.45 && o.x>innerWidth*0.20 && o.x<innerWidth*0.80 && o.y<innerHeight*0.92);
-  if(!all.length) return false;
-  all.sort((a,b)=>(b.y-a.y)||(b.x-a.x));
-  const bottomY=all[0].y;
-  let row=all.filter(o=>Math.abs(o.y-bottomY)<80).sort((a,b)=>a.x-b.x);
-  const target=row.length>=2 ? row[row.length-1] : row[0];
-  if(!target) return false;
-  target.e.scrollIntoView({block:'center',inline:'center'});
-  target.e.click();
-  return true;
-})()`
-	return d.chrome.Evaluate(ctx, expr, &ok) == nil && ok
+	// 只做坐标定位 + CDP 真·鼠标点击；不做任何 DOM 操作(DOM 仅用于读状态/找坐标)。
+	return d.mouseClickFind(ctx, findAllow)
 }
 
 func (m *grokWebLoginManager) driveXAI(ctx context.Context, id string, d *gptDriver, bridge grokLoginStatus, email, password string) error {
 	deadline := time.Now().Add(8 * time.Minute)
-	clickedConsent := false
+	lastConsentClickAt := time.Time{}
+	consentClicks := 0
 	lastAccountAt := time.Time{}
 	lastPasswordClick := time.Time{}
 	turnstileSeenAt := time.Time{}
@@ -500,23 +512,33 @@ func (m *grokWebLoginManager) driveXAI(ctx context.Context, id string, d *gptDri
 			continue
 		}
 		lowPath := grokLoginURLPath(st.URL)
+		// 登录页明确报"邮箱或密码错误"就是死账号,立即判失败结束,不再重试/等超时。
+		if strings.Contains(lowPath, "/sign-in") && grokInvalidCredential(st.Text) {
+			return errors.New("邮箱或密码错误(登录页报错)")
+		}
 		switch {
 		case lowPath == "/oauth2/consent" && st.HasConsentForm:
 			if st.ConsentClientID != "" && st.ConsentClientID != "b1a00492-073a-47ea-816f-4c329264a828" {
 				return fmt.Errorf("OAuth client_id 异常: %s", st.ConsentClientID)
 			}
-			if !clickedConsent {
-				m.note(id, "已到 Grok 授权页，点击允许…")
+			// 只要还停在授权表单,就每隔 ~3s 用真·鼠标重点一次「允许」,直到页面跳走。
+			// 坐标合成点击偶发只让按钮聚焦却没触发提交,单次点击不可信,必须靠"仍在表单则重试"兜底。
+			if consentClicks == 0 || time.Since(lastConsentClickAt) > 3*time.Second {
+				if consentClicks == 0 {
+					m.note(id, "已到 Grok 授权页，点击允许…")
+				} else {
+					m.note(id, fmt.Sprintf("授权页仍在，重点一次「允许」(第 %d 次)…", consentClicks+1))
+				}
 				if m.clickXAIConsentAllow(ctx, d) {
-					clickedConsent = true
-					sleepCtx(ctx, 2*time.Second)
+					consentClicks++
+					lastConsentClickAt = time.Now()
 				} else {
 					m.note(id, "等待授权页允许按钮可用…")
-					sleepCtx(ctx, 800*time.Millisecond)
 				}
+				sleepCtx(ctx, 1500*time.Millisecond)
 			} else {
-				m.note(id, "授权页已点击允许，等待本地 callback…")
-				sleepCtx(ctx, time.Second)
+				m.note(id, "已点击允许，等待授权提交生效…")
+				sleepCtx(ctx, 700*time.Millisecond)
 			}
 		case lowPath == "/oauth2/consent" && !st.HasConsentForm:
 			m.note(id, "授权页面已提交，等待本地 callback…")
@@ -581,7 +603,7 @@ func (m *grokWebLoginManager) driveXAI(ctx context.Context, id string, d *gptDri
 						sleepCtx(ctx, 1200*time.Millisecond)
 						continue
 					}
-					if lastTurnstileClick.IsZero() || time.Since(lastTurnstileClick) > 10*time.Second {
+					if lastTurnstileClick.IsZero() || time.Since(lastTurnstileClick) > 6*time.Second {
 						m.note(id, "Cloudflare 未自动通过，点击 Turnstile 验证框…")
 						if m.clickXAITurnstile(ctx, d) {
 							lastTurnstileClick = time.Now()

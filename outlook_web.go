@@ -769,7 +769,7 @@ function trackLogin(st,title){
   pollLogin();
 }
 // 轮询后端任务状态:waiting(等你在窗口里登录)→ capturing(抓 cookie 换 token)→ 终态
-function pollLogin(){
+function pollLogin(delay){
   clearTimeout(loginPollTimer);
   loginPollTimer=setTimeout(async()=>{
     if(!currentLoginId)return;
@@ -1046,7 +1046,7 @@ async function runGptBatch(kind){
   let msg='批量'+label+'完成：\n成功 '+ok+' 个，需人工 '+hv.length+' 个，失败 '+bad.length+' 个。';
   const probs=[...hv,...bad];
   if(probs.length)msg+='\n\n未完成：\n'+probs.map(r=>'· '+r.email+'：'+(GPT_DONE[r.state]||r.state)+(r.error?'（'+r.error+'）':'')).join('\n');
-  alert(msg);
+  alert(msg);setTimeout(hideGptBox,4000);
 }
 document.getElementById('batch-signup-btn').addEventListener('click',()=>runGptBatch('signup'));
 document.getElementById('batch-login-btn').addEventListener('click',()=>runGptBatch('login'));
@@ -1083,7 +1083,7 @@ async function runGrokSignupBatch(){
   showGptBox('批量注册 Grok 完成','成功 '+ok+' · 失败 '+bad.length);
   let msg='批量注册 Grok 完成：\n成功 '+ok+' 个，失败 '+bad.length+' 个。';
   if(bad.length)msg+='\n\n失败：\n'+bad.map(r=>'· '+r.email+'：'+(r.error||r.state)).join('\n');
-  alert(msg);
+  alert(msg);setTimeout(hideGptBox,4000);
 }
 document.getElementById('batch-grok-signup-btn').addEventListener('click',()=>runGrokSignupBatch());
 
@@ -1124,7 +1124,7 @@ async function runGrokLoginBatch(){
   showGptBox('批量登录 Grok 完成','成功 '+ok+' · 失败 '+bad.length);
   let msg='批量登录 Grok 完成：\n成功 '+ok+' 个，失败 '+bad.length+' 个。';
   if(bad.length)msg+='\n\n失败：\n'+bad.map(r=>'· '+r.email+'：'+(r.error||r.state)).join('\n');
-  alert(msg);
+  alert(msg);setTimeout(hideGptBox,4000);
 }
 const batchGrokLoginBtn=document.getElementById('batch-grok-login-btn');if(batchGrokLoginBtn)batchGrokLoginBtn.addEventListener('click',()=>runGrokLoginBatch());
 

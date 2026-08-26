@@ -155,6 +155,7 @@ type XAIAccount struct {
 	Models         any       `json:"models,omitempty"`
 	ModelsAt       time.Time `json:"models_at,omitempty"`
 	Available      bool      `json:"available"`
+	Tags           string    `json:"tags"`
 	Enabled        bool      `json:"enabled"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
@@ -780,6 +781,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.ensureColumn(ctx, "xai_accounts", "available", "TINYINT(1) NOT NULL DEFAULT 1 AFTER models_at"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn(ctx, "xai_accounts", "tags", "VARCHAR(255) NOT NULL DEFAULT '' AFTER available"); err != nil {
+		return err
+	}
 
 	for _, col := range []string{"status_json LONGTEXT NOT NULL", "status_error TEXT NOT NULL", "refresh_error TEXT NULL", "status_at DATETIME(6) NULL", "models_json LONGTEXT NOT NULL", "models_at DATETIME(6) NULL", "available TINYINT(1) NOT NULL DEFAULT 1", "selected_model VARCHAR(128) NOT NULL DEFAULT ''", "enabled TINYINT(1) NOT NULL DEFAULT 1"} {
 		parts := strings.SplitN(col, " ", 2)
@@ -1319,7 +1323,7 @@ func (s *Store) UpsertOpenAIAccount(ctx context.Context, account OpenAIAccount) 
 }
 
 func (s *Store) ListXAIAccounts(ctx context.Context) ([]XAIAccount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,email,password,account_id,auth_mode,scope,'',token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,enabled,created_at,updated_at FROM xai_accounts ORDER BY created_at DESC, id DESC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,email,password,account_id,auth_mode,scope,'',token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,COALESCE(tags,''),enabled,created_at,updated_at FROM xai_accounts ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1329,7 +1333,7 @@ func (s *Store) ListXAIAccounts(ctx context.Context) ([]XAIAccount, error) {
 		var a XAIAccount
 		var expiresAt, statusAt, modelsAt sql.NullTime
 		var statusRaw, modelsRaw string
-		if err := rows.Scan(&a.ID, &a.Name, &a.Email, &a.Password, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.Enabled, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Email, &a.Password, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.Tags, &a.Enabled, &a.CreatedAt, &a.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if expiresAt.Valid {
@@ -1638,6 +1642,44 @@ func (s *Store) ToggleXAIAccountAvailable(ctx context.Context, id int64) (bool, 
 		return false, err
 	}
 	return next, tx.Commit()
+}
+
+// SetAllXAIAccountsAvailable 一键把全部 Grok 账号设为可用/不可用。
+// available=true 时只对"登录态正常"的账号生效:refresh_error 为空且 token_expires_at 未过期;
+// 需重新登录或 token 已过期的账号不会被置为可用,计入 skipped。
+// available=false 时无条件全部下线。返回 (成功数, 跳过数)。
+func (s *Store) SetAllXAIAccountsAvailable(ctx context.Context, available bool) (updated int, skipped int, err error) {
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM xai_accounts`).Scan(&total); err != nil {
+		return 0, 0, err
+	}
+	if total == 0 {
+		return 0, 0, nil
+	}
+	var res sql.Result
+	if available {
+		// 只把"登录态正常且 token 未过期"的账号置为可用,其余保持原样(计入 skipped)。
+		res, err = s.db.ExecContext(ctx, `UPDATE xai_accounts SET available=1
+			WHERE (refresh_error IS NULL OR refresh_error='') AND token_expires_at IS NOT NULL AND token_expires_at > NOW()`)
+	} else {
+		res, err = s.db.ExecContext(ctx, `UPDATE xai_accounts SET available=0`)
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	// MySQL 默认 affected 只算真正被改动的行;用"合格行数"而非 affected 作为 updated,
+	// 免得已是目标值的行被漏算。available=false 时合格行=全部。
+	if available {
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM xai_accounts
+			WHERE (refresh_error IS NULL OR refresh_error='') AND token_expires_at IS NOT NULL AND token_expires_at > NOW()`).Scan(&updated); err != nil {
+			return 0, 0, err
+		}
+	} else {
+		updated = total
+	}
+	_ = res
+	skipped = total - updated
+	return updated, skipped, nil
 }
 
 func (s *Store) UpdateXAIAccountModels(ctx context.Context, id int64, modelsJSON string) error {
@@ -2308,6 +2350,15 @@ func (s *Store) SetOpenAIAccountTags(ctx context.Context, id int64, tags string)
 		tags = tags[:255]
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE openai_accounts SET tags=?, updated_at=? WHERE id=?`, tags, time.Now(), id)
+	return err
+}
+
+func (s *Store) SetXAIAccountTags(ctx context.Context, id int64, tags string) error {
+	tags = strings.TrimSpace(tags)
+	if len(tags) > 255 {
+		tags = tags[:255]
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE xai_accounts SET tags=?, updated_at=? WHERE id=?`, tags, time.Now(), id)
 	return err
 }
 
