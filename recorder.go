@@ -51,6 +51,10 @@ type asyncRecorder struct {
 	store *Store
 	ch    chan recorderJob
 	wg    sync.WaitGroup
+	// onFinishUsage 在每条 trace 的 usage 解析完成后回调(可空),用于把"这个账号这次响应
+	// 思考了多少"喂给上层做降智判定。放在这里是因为 reasoning_tokens 只有解析完整条 SSE
+	// 才知道,而解析发生在这个异步 goroutine 里。
+	onFinishUsage func(provider string, accountDBID int64, usage usageStats, status int)
 }
 
 func newAsyncRecorder(store *Store) *asyncRecorder {
@@ -168,5 +172,8 @@ func (r *asyncRecorder) runFinish(job recorderJob) {
 		AccountDBID:   job.finish.AccountDBID,
 	}); err != nil {
 		log.Printf("store finish trace: %v", err)
+	}
+	if r.onFinishUsage != nil {
+		r.onFinishUsage(job.finish.Provider, job.finish.AccountDBID, usage, job.finish.Status)
 	}
 }

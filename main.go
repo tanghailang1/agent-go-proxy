@@ -199,6 +199,40 @@ func planSource(plan forwardPlan) (sourceType string, routeID, chainID, apiKeyID
 	return sourceType, routeID, chainID, apiKeyID, accountDBID
 }
 
+// observeReasoningForDegrade 是 recorder 每条 trace 收尾后的回调,负责 Grok 账号"降智"判定。
+//
+// 背景:Grok 走本代理时从不流式吐 reasoning 事件(prepareGrokProxyBody 剥了 encrypted_content,
+// Grok 这条端只在 response.completed 的 usage 里报 reasoning_tokens),所以"有没有 think 块"在
+// 代理侧看不到,唯一能拿到的思考量信号就是 reasoning_tokens。实测降智/死循环的特征是某账号
+// 连续多次响应 reasoning_tokens 恒为 0(且反复吐同一小段输出),而健康会话会穿插 reasoning>0 的轮次。
+//
+// 判定为降智时和 429 一样:禁用账号(available=0)+进冷却,后续请求自动切到别的账号。这里不重试
+// 当前这条(响应已流式返回),死循环场景客户端下一条请求会自然落到新账号。手动启用账号时
+// ClearCooldown 会清掉连零计数这条"降智标记"。
+func (p *proxyServer) observeReasoningForDegrade(provider string, accountDBID int64, usage usageStats, status int) {
+	// 只管 Grok/XAI 账号直连的成功响应。非 2xx 由 429/failover 那套单独处理,不掺和;
+	// TotalTokens==0 说明是空/中断的轮次(如客户端提前断开),不该计入"无思考"。
+	if provider != providerXAI || accountDBID == 0 {
+		return
+	}
+	if status < 200 || status >= 300 || usage.TotalTokens == 0 {
+		return
+	}
+	poolID := xaiPoolAccountID(accountDBID)
+	streak := p.accounts.RecordReasoning(poolID, usage.ReasoningTokens)
+	// 只在恰好跨过阈值的那一次动手:后续在途请求即使把计数推到 6、7 也不再重复禁用/刷日志。
+	if streak != xaiDegradeZeroStreakThreshold {
+		return
+	}
+	if err := p.store.MarkXAIAccountDegraded(context.Background(), accountDBID); err != nil {
+		log.Printf("降智判定后标记 XAI 账号 %d 不可用失败: %v", accountDBID, err)
+		return
+	}
+	// 顺手进冷却并解绑调度状态,和 429 一致,避免粘性会话还惦记着这个已禁用的账号。
+	p.accounts.MarkFailure("", "", poolID, accountCooldown)
+	log.Printf("降智判定:XAI 账号 %d 连续 %d 次响应 reasoning_tokens=0(疑似模型降智),已禁用并切号", accountDBID, xaiDegradeZeroStreakThreshold)
+}
+
 // localError 是代理自己产生的错误(不是上游返回的),带上要回给客户端的状态码。
 type localError struct {
 	status  int
@@ -427,6 +461,8 @@ func main() {
 	defer srv.gptSignups.Close()
 	srv.gptLogins = newGPTLoginManager(srv)
 	defer srv.gptLogins.Close()
+	// 降智检测:每条 trace 解析完 usage 后回调,统计 Grok 账号"连续无思考"次数并按需禁用。
+	srv.recorder.onFinishUsage = srv.observeReasoningForDegrade
 	srv.grokSignups = newGrokSignupManager(srv)
 	srv.grokWebLogins = newGrokWebLoginManager(srv)
 	defer srv.grokWebLogins.Close()

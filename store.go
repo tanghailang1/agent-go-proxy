@@ -155,10 +155,13 @@ type XAIAccount struct {
 	Models         any       `json:"models,omitempty"`
 	ModelsAt       time.Time `json:"models_at,omitempty"`
 	Available      bool      `json:"available"`
-	Tags           string    `json:"tags"`
-	Enabled        bool      `json:"enabled"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	// Degraded 标记账号是否因"降智"(连续多次响应 reasoning_tokens=0)被自动禁用,用于页面
+	// 上区分是被 429 还是被降智关掉的。手动启用/重新登录时清零。
+	Degraded  bool      `json:"degraded"`
+	Tags      string    `json:"tags"`
+	Enabled   bool      `json:"enabled"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type OpenAIAccount struct {
@@ -784,6 +787,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.ensureColumn(ctx, "xai_accounts", "tags", "VARCHAR(255) NOT NULL DEFAULT '' AFTER available"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn(ctx, "xai_accounts", "degraded", "TINYINT(1) NOT NULL DEFAULT 0 AFTER available"); err != nil {
+		return err
+	}
 
 	for _, col := range []string{"status_json LONGTEXT NOT NULL", "status_error TEXT NOT NULL", "refresh_error TEXT NULL", "status_at DATETIME(6) NULL", "models_json LONGTEXT NOT NULL", "models_at DATETIME(6) NULL", "available TINYINT(1) NOT NULL DEFAULT 1", "selected_model VARCHAR(128) NOT NULL DEFAULT ''", "enabled TINYINT(1) NOT NULL DEFAULT 1"} {
 		parts := strings.SplitN(col, " ", 2)
@@ -1323,7 +1329,7 @@ func (s *Store) UpsertOpenAIAccount(ctx context.Context, account OpenAIAccount) 
 }
 
 func (s *Store) ListXAIAccounts(ctx context.Context) ([]XAIAccount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,email,password,account_id,auth_mode,scope,'',token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,COALESCE(tags,''),enabled,created_at,updated_at FROM xai_accounts ORDER BY created_at DESC, id DESC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,email,password,account_id,auth_mode,scope,'',token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,COALESCE(degraded,0),COALESCE(tags,''),enabled,created_at,updated_at FROM xai_accounts ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1333,7 +1339,7 @@ func (s *Store) ListXAIAccounts(ctx context.Context) ([]XAIAccount, error) {
 		var a XAIAccount
 		var expiresAt, statusAt, modelsAt sql.NullTime
 		var statusRaw, modelsRaw string
-		if err := rows.Scan(&a.ID, &a.Name, &a.Email, &a.Password, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.Tags, &a.Enabled, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Email, &a.Password, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.Degraded, &a.Tags, &a.Enabled, &a.CreatedAt, &a.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if expiresAt.Valid {
@@ -1387,7 +1393,7 @@ func (s *Store) UpsertXAIAccount(ctx context.Context, account XAIAccount) (int64
 			res, err := s.db.ExecContext(ctx, `UPDATE xai_accounts SET
 				name=IF(?='', name, ?), email=?, password=IF(?='', password, ?),
 				account_id=?, auth_mode=?, scope=?, auth_json=?, token_expires_at=?,
-				available=1, enabled=1, refresh_error=NULL, updated_at=?
+				available=1, degraded=0, enabled=1, refresh_error=NULL, updated_at=?
 				WHERE id=?`,
 				account.Name, account.Name, account.Email, account.Password, account.Password,
 				account.AccountID, account.AuthMode, account.Scope, account.AuthJSON, xaiNullableTime(account.TokenExpiresAt),
@@ -1405,7 +1411,7 @@ func (s *Store) UpsertXAIAccount(ctx context.Context, account XAIAccount) (int64
 	res, err := s.db.ExecContext(ctx, `INSERT INTO xai_accounts
 		(name,email,password,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,models_json,available,enabled,created_at,updated_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON DUPLICATE KEY UPDATE name=VALUES(name),email=VALUES(email),password=IF(VALUES(password)='',password,VALUES(password)),auth_mode=VALUES(auth_mode),scope=VALUES(scope),auth_json=VALUES(auth_json),token_expires_at=VALUES(token_expires_at),available=1,refresh_error=NULL,updated_at=VALUES(updated_at)`,
+		ON DUPLICATE KEY UPDATE name=VALUES(name),email=VALUES(email),password=IF(VALUES(password)='',password,VALUES(password)),auth_mode=VALUES(auth_mode),scope=VALUES(scope),auth_json=VALUES(auth_json),token_expires_at=VALUES(token_expires_at),available=1,degraded=0,refresh_error=NULL,updated_at=VALUES(updated_at)`,
 		account.Name, account.Email, account.Password, account.AccountID, account.AuthMode, account.Scope, account.AuthJSON, xaiNullableTime(account.TokenExpiresAt), "", "", "", true, true, now, now)
 	if err != nil {
 		return 0, err
@@ -1638,10 +1644,28 @@ func (s *Store) ToggleXAIAccountAvailable(ctx context.Context, id int64) (bool, 
 		return false, err
 	}
 	next := !available
-	if _, err := tx.ExecContext(ctx, `UPDATE xai_accounts SET available=? WHERE id=?`, next, id); err != nil {
+	// 手动启用回来时清掉降智标记:给账号一次重新证明自己的机会(和内存连零计数一起清)。
+	if next {
+		if _, err := tx.ExecContext(ctx, `UPDATE xai_accounts SET available=1, degraded=0 WHERE id=?`, id); err != nil {
+			return false, err
+		}
+	} else if _, err := tx.ExecContext(ctx, `UPDATE xai_accounts SET available=0 WHERE id=?`, id); err != nil {
 		return false, err
 	}
 	return next, tx.Commit()
+}
+
+// MarkXAIAccountDegraded 把账号标记为"降智":禁用(available=0)并打上 degraded=1,供页面区分它
+// 是被降智而非 429 关掉的。降智判定路径专用,和 SetXAIAccountAvailable(false) 的区别就在这个标记。
+func (s *Store) MarkXAIAccountDegraded(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE xai_accounts SET available=0, degraded=1 WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 // SetAllXAIAccountsAvailable 一键把全部 Grok 账号设为可用/不可用。
@@ -1659,7 +1683,8 @@ func (s *Store) SetAllXAIAccountsAvailable(ctx context.Context, available bool) 
 	var res sql.Result
 	if available {
 		// 只把"登录态正常且 token 未过期"的账号置为可用,其余保持原样(计入 skipped)。
-		res, err = s.db.ExecContext(ctx, `UPDATE xai_accounts SET available=1
+		// 一并清掉降智标记:批量启用等同一次性给这些账号重新证明自己的机会。
+		res, err = s.db.ExecContext(ctx, `UPDATE xai_accounts SET available=1, degraded=0
 			WHERE (refresh_error IS NULL OR refresh_error='') AND token_expires_at IS NOT NULL AND token_expires_at > NOW()`)
 	} else {
 		res, err = s.db.ExecContext(ctx, `UPDATE xai_accounts SET available=0`)

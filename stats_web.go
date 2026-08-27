@@ -99,6 +99,12 @@ document.getElementById('back').href = backHref;
 document.getElementById('title').textContent = 'Token 消耗详情 · ' + dimLabel + (NAME ? ' · ' + NAME : ' #' + ID);
 let granularity = 'day';
 const fmtInt = n => Number(n||0).toLocaleString('en-US');
+// fmtAxis:坐标轴刻度用紧凑写法(500M / 75M / 400K),避免大数字被画出左边界裁掉
+const fmtAxis = n => { n=Number(n||0); const a=Math.abs(n);
+  if(a>=1e9) return +(n/1e9).toFixed(a>=1e10?0:1)+'B';
+  if(a>=1e6) return +(n/1e6).toFixed(a>=1e7?0:1)+'M';
+  if(a>=1e3) return +(n/1e3).toFixed(a>=1e4?0:1)+'K';
+  return String(Math.round(n)); };
 const esc = v => String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 function niceMax(v){ if(v<=0) return 10; const p=Math.pow(10,Math.floor(Math.log10(v))); const n=v/p; const steps=[1,1.2,1.5,2,2.5,3,4,5,6,8,10]; const s=steps.find(x=>x>=n)||10; return s*p; }
@@ -123,8 +129,8 @@ function lineChart(data, series){
   // 网格 + 左 Y 轴刻度(+ 右 Y 轴刻度,绿色标注对应输出量级)
   for(let g=0;g<=4;g++){const gy=padT+ih-ih*g/4;
     svg+='<line x1="'+padL+'" y1="'+gy.toFixed(1)+'" x2="'+(W-padR)+'" y2="'+gy.toFixed(1)+'" stroke="#eef1f6"/>';
-    svg+='<text x="'+(padL-10)+'" y="'+(gy+4).toFixed(1)+'" text-anchor="end" font-size="11" fill="#8a93a3">'+fmtInt(lmax*g/4)+'</text>';
-    if(hasRight) svg+='<text x="'+(W-padR+8)+'" y="'+(gy+4).toFixed(1)+'" text-anchor="start" font-size="11" fill="'+rightColor+'">'+fmtInt(rmax*g/4)+'</text>';}
+    svg+='<text x="'+(padL-10)+'" y="'+(gy+4).toFixed(1)+'" text-anchor="end" font-size="11" fill="#8a93a3">'+fmtAxis(lmax*g/4)+'</text>';
+    if(hasRight) svg+='<text x="'+(W-padR+8)+'" y="'+(gy+4).toFixed(1)+'" text-anchor="start" font-size="11" fill="'+rightColor+'">'+fmtAxis(rmax*g/4)+'</text>';}
   // X 轴刻度 + 单点时的竖向参考线
   data.forEach((d,i)=>{ if(data.length>14 && i%Math.ceil(data.length/14)!==0 && i!==data.length-1) return;
     if(single) svg+='<line x1="'+x(i).toFixed(1)+'" y1="'+padT+'" x2="'+x(i).toFixed(1)+'" y2="'+(padT+ih)+'" stroke="#eef1f6" stroke-dasharray="4 4"/>';
@@ -175,7 +181,7 @@ function groupedBarChart(rows, models, colors, valueKey){
   let svg='<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'">';
   for(let g=0;g<=4;g++){const gv=max*g/4, gy=padT+ih-ih*g/4;
     svg+='<line x1="'+padL+'" y1="'+gy.toFixed(1)+'" x2="'+(W-padR)+'" y2="'+gy.toFixed(1)+'" stroke="#eef1f6"/>';
-    svg+='<text x="'+(padL-8)+'" y="'+(gy+4).toFixed(1)+'" text-anchor="end" font-size="10" fill="#8a93a3">'+fmtInt(gv)+'</text>';}
+    svg+='<text x="'+(padL-8)+'" y="'+(gy+4).toFixed(1)+'" text-anchor="end" font-size="10" fill="#8a93a3">'+fmtAxis(gv)+'</text>';}
   periods.forEach((p,pi)=>{
     const cx=padL+step*pi+step/2, startX=cx-groupW/2;
     models.forEach((m,mi)=>{
@@ -200,15 +206,25 @@ async function load(){
   if(!rsp.ok){document.getElementById('cards').innerHTML='<div class="empty">加载失败：'+esc(await rsp.text())+'</div>';return;}
   const data=await rsp.json();
   const series=data.series||[];
-  renderCards(series);
-  document.getElementById('line-wrap').innerHTML=lineChart(series,[
+  renderCards(series); // 卡片汇总始终用全量数据
+  // 按天视图三张图的横坐标只展示最近七天(卡片仍为全量)
+  const DAY_LIMIT=7;
+  let lineSeries=series;
+  if(granularity==='day' && series.length>DAY_LIMIT) lineSeries=series.slice(-DAY_LIMIT);
+  document.getElementById('line-wrap').innerHTML=lineChart(lineSeries,[
     {key:'input_tokens',color:'#2563eb',label:'输入'},
     {key:'output_tokens',color:'#16a34a',label:'输出',axis:'right'},
     {key:'cached_tokens',color:'#f59e0b',label:'缓存'},
     {key:'total_tokens',color:'#111827',label:'合计',emphasis:true},
   ]);
   // 分组柱状图:横坐标时间桶,同一时间点内各模型并排
-  const grouped=data.by_period_model||[];
+  let grouped=data.by_period_model||[];
+  if(granularity==='day'){
+    // 只保留最近七个时间桶(按出现顺序,数据本身按时间升序)
+    const gp=[], gpseen={};
+    grouped.forEach(r=>{ if(!(r.period in gpseen)){gpseen[r.period]=1; gp.push(r.period);} });
+    if(gp.length>DAY_LIMIT){ const keep=new Set(gp.slice(-DAY_LIMIT)); grouped=grouped.filter(r=>keep.has(r.period)); }
+  }
   const models=[]; const mseen={};
   grouped.forEach(r=>{ if(!(r.model in mseen)){mseen[r.model]=1; models.push(r.model);} });
   const colors=modelColorMap(models);

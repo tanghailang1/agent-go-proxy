@@ -63,10 +63,11 @@ func (s gptLoginStatus) done() bool {
 }
 
 type gptLoginProcess struct {
-	status   gptLoginStatus
-	cancel   context.CancelFunc
-	driver   *gptDriver
-	bridgeID string
+	status    gptLoginStatus
+	cancel    context.CancelFunc
+	driver    *gptDriver
+	bridgeID  string
+	accountID int64 // 发起登录的 outlook_login_tokens.id,封禁时用来打标签
 }
 
 type gptLoginManager struct {
@@ -96,7 +97,7 @@ func (m *gptLoginManager) running() bool {
 	return false
 }
 
-func (m *gptLoginManager) Start(email string) (gptLoginStatus, error) {
+func (m *gptLoginManager) Start(accountID int64, email string) (gptLoginStatus, error) {
 	email = strings.TrimSpace(email)
 	if email == "" {
 		return gptLoginStatus{}, errors.New("缺少邮箱")
@@ -117,8 +118,9 @@ func (m *gptLoginManager) Start(email string) (gptLoginStatus, error) {
 	}
 	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), scopedProxyContextKey{}, true))
 	proc := &gptLoginProcess{
-		status: gptLoginStatus{ID: id, Email: email, State: "running", Message: "启动中…", StartedAt: time.Now()},
-		cancel: cancel,
+		status:    gptLoginStatus{ID: id, Email: email, State: "running", Message: "启动中…", StartedAt: time.Now()},
+		cancel:    cancel,
+		accountID: accountID,
 	}
 	m.all[id] = proc
 	m.wg.Add(1)
@@ -126,7 +128,7 @@ func (m *gptLoginManager) Start(email string) (gptLoginStatus, error) {
 	go func() {
 		defer m.wg.Done()
 		defer cancel()
-		m.run(ctx, id, email)
+		m.run(ctx, id, accountID, email)
 	}()
 	return proc.status, nil
 }
@@ -234,7 +236,7 @@ func (m *gptLoginManager) Close() {
 }
 
 // run 是登录状态机主体。
-func (m *gptLoginManager) run(ctx context.Context, id, email string) {
+func (m *gptLoginManager) run(ctx context.Context, id string, accountID int64, email string) {
 	// 1) 生成 Codex 登录 URL(Bridge 只起 1455 回调,不自己开浏览器)。
 	m.note(id, "生成 Codex 登录链接…")
 	loginStart, err := m.srv.openaiLogins.Start(emailLocalPart(email))
@@ -271,6 +273,14 @@ func (m *gptLoginManager) run(ctx context.Context, id, email string) {
 		m.finishLoginErr(ctx, id, err)
 		return
 	}
+	// 填完验证码后的下一步若是「身份验证错误 / account_deactivated / 账户已被删除或停用」页,
+	// 说明这个 GPT 账号已被封禁,不必再走手机验证/consent。直接结束任务,并给这条 outlook
+	// 账号打上 Codex 封禁标签。
+	if signupAccountDeactivatedPat.MatchString(st.Text) {
+		m.markCodexBanned(ctx, accountID)
+		m.set(id, "failed", "", "OpenAI 报告账号已停用(account_deactivated),Codex 已封禁")
+		return
+	}
 	if reason := gptErrorPageReason(st); reason != "" {
 		m.set(id, "failed", "", reason)
 		return
@@ -293,6 +303,33 @@ func (m *gptLoginManager) run(ctx context.Context, id, email string) {
 	} else {
 		m.set(id, "failed", "", "未确认到登录完成(Bridge 状态非 completed)")
 	}
+}
+
+// codexBannedTag 是账号被 OpenAI 封禁后写进 outlook 账号「标签」列的标记。
+const codexBannedTag = "Codex封禁"
+
+// markCodexBanned 给发起本次登录的 outlook 账号打上封禁标签(追加,不覆盖已有标签)。
+// accountID<=0(比如老的调用路径没带 id)时静默跳过。
+func (m *gptLoginManager) markCodexBanned(ctx context.Context, accountID int64) {
+	if accountID <= 0 || m.srv == nil || m.srv.store == nil {
+		return
+	}
+	// 用后台 context,别被任务取消的 ctx 连累(封禁标签一定要落库)。
+	bg := context.Background()
+	acc, err := m.srv.store.GetOutlookAccountByID(bg, accountID)
+	if err != nil {
+		return
+	}
+	tags := strings.TrimSpace(acc.Tags)
+	if strings.Contains(tags, codexBannedTag) {
+		return // 已经标过,别重复追加
+	}
+	if tags == "" {
+		tags = codexBannedTag
+	} else {
+		tags = tags + "," + codexBannedTag
+	}
+	_ = m.srv.store.SetOutlookAccountTags(bg, accountID, tags)
 }
 
 func (m *gptLoginManager) finishLoginErr(ctx context.Context, id string, err error) {
@@ -345,7 +382,8 @@ func (m *gptLoginManager) enterEmailAndCode(ctx context.Context, id string, d *g
 	d.reactFill(ctx, `[...document.querySelectorAll('input')].find(i=>i.name==='code'||/验证码|代码|code/i.test([i.id,i.placeholder,i.getAttribute('aria-label')].join(' ')))`, code)
 	d.clickContinue(ctx)
 	st = d.waitUntil(ctx, func(s gptState) bool {
-		return strings.Contains(s.URL, "add-phone") || strings.Contains(s.URL, "consent") || strings.Contains(s.Text, "电话号码是必填项")
+		return strings.Contains(s.URL, "add-phone") || strings.Contains(s.URL, "consent") || strings.Contains(s.Text, "电话号码是必填项") ||
+			signupAccountDeactivatedPat.MatchString(s.Text)
 	}, 30*time.Second, time.Second)
 	return st, nil
 }
@@ -963,7 +1001,7 @@ func (m *gptLoginManager) handleStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "账号不存在", http.StatusNotFound)
 		return
 	}
-	st, err := m.Start(acc.Email)
+	st, err := m.Start(acc.ID, acc.Email)
 	if err != nil {
 		if errors.Is(err, errStartConflict) {
 			http.Error(w, "已有注册/登录任务在进行中", http.StatusConflict)

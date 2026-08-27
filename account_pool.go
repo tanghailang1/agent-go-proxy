@@ -24,6 +24,12 @@ const (
 const xaiAccountPoolOffset int64 = 1_000_000_000
 const geminiAccountPoolOffset int64 = 2_000_000_000
 
+// xaiDegradeZeroStreakThreshold:某 Grok 账号连续这么多次响应的 reasoning_tokens 都为 0
+// (即模型不再思考、疑似"降智"),就和 429 一样把账号禁用并让后续请求切号。任何一次
+// reasoning_tokens>0 都会把该账号的连零计数清零。5 是按真实死循环样本定的抗噪阈值:
+// 单次 reasoning_tokens=0 在正常快速工具轮里很常见(会误杀),连续 5 次才是"卡住不思考"。
+const xaiDegradeZeroStreakThreshold = 5
+
 func xaiPoolAccountID(id int64) int64    { return id + xaiAccountPoolOffset }
 func geminiPoolAccountID(id int64) int64 { return id + geminiAccountPoolOffset }
 
@@ -43,6 +49,10 @@ type accountPool struct {
 	lastUsed map[int64]time.Time
 	// quotaRefreshedAt 记上次因 429 触发额度刷新的时刻,防止并发 429 把同一个账号刷爆。
 	quotaRefreshedAt map[int64]time.Time
+	// degradeZeroStreak 记某账号(池内 id)连续多少次响应的 reasoning_tokens 为 0,用于
+	// "降智"判定(见 xaiDegradeZeroStreakThreshold)。只在进程内存里,是那条"降智标记";
+	// 手动把账号启用回来时靠 ClearCooldown 一并清掉。
+	degradeZeroStreak map[int64]int
 }
 
 // quotaRefreshMinInterval 是同一账号两次「429 触发的额度刷新」之间的最小间隔。
@@ -50,12 +60,30 @@ const quotaRefreshMinInterval = 60 * time.Second
 
 func newAccountPool() *accountPool {
 	return &accountPool{
-		sticky:           make(map[string]int64),
-		inflight:         make(map[int64]int),
-		cooldown:         make(map[int64]time.Time),
-		lastUsed:         make(map[int64]time.Time),
-		quotaRefreshedAt: make(map[int64]time.Time),
+		sticky:            make(map[string]int64),
+		inflight:          make(map[int64]int),
+		cooldown:          make(map[int64]time.Time),
+		lastUsed:          make(map[int64]time.Time),
+		quotaRefreshedAt:  make(map[int64]time.Time),
+		degradeZeroStreak: make(map[int64]int),
 	}
+}
+
+// RecordReasoning 记录某账号(池内 id)一次成功响应的 reasoning_tokens,维护"连续为 0"计数:
+// reasoning_tokens>0 视为模型仍在正常思考,清零;为 0 则计数 +1。返回累计连续为 0 的次数,
+// 调用方据此判断是否达到降智阈值。只应对真实产生了输出的响应调用(空/中断的轮次别算)。
+func (p *accountPool) RecordReasoning(poolAccountID int64, reasoningTokens int) int {
+	if poolAccountID == 0 {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if reasoningTokens > 0 {
+		delete(p.degradeZeroStreak, poolAccountID)
+		return 0
+	}
+	p.degradeZeroStreak[poolAccountID]++
+	return p.degradeZeroStreak[poolAccountID]
 }
 
 // ShouldRefreshQuota 判断这个账号现在能不能触发一次额度刷新(用于 429 之后异步补刷)。
@@ -309,12 +337,15 @@ func (p *accountPool) MarkSuccess(sessionID, model string, accountID int64) {
 
 // ClearCooldown 主动清掉某个账号(池内 id)的冷却标记。用于手动把账号「启用」回来时,
 // 一并消掉 429/失败留下的内存冷却,让它立刻能重新被调度,而不必干等冷却自然过期。
+// 同时清掉"降智"连零计数——手动启用等于给账号一次重新证明自己的机会,不然启用后第一条
+// reasoning_tokens=0 就会把停在阈值上的计数再 +1、立刻又被判降智禁用。
 func (p *accountPool) ClearCooldown(poolAccountID int64) {
 	if poolAccountID == 0 {
 		return
 	}
 	p.mu.Lock()
 	delete(p.cooldown, poolAccountID)
+	delete(p.degradeZeroStreak, poolAccountID)
 	p.mu.Unlock()
 }
 
