@@ -574,6 +574,7 @@ func main() {
 	router.Get("/api/outlook/valid-emails", srv.handleAPIOutlookValidEmails)
 	router.Get("/api/outlook/unregistered-emails", srv.handleAPIOutlookUnregisteredEmails)
 	router.Post("/api/outlook/accounts", srv.handleAPIOutlookAccountCreate)
+	router.Post("/api/outlook/import", srv.handleAPIOutlookImport)
 	router.Get("/api/outlook/accounts/{id}/credentials", srv.handleAPIOutlookAccountCredentials)
 	router.Get("/api/outlook/accounts/{id}/messages", srv.handleAPIOutlookMailList)
 	router.Get("/api/outlook/accounts/{id}/message", srv.handleAPIOutlookMailMessage)

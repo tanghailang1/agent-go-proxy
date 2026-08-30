@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -85,6 +89,86 @@ func (p *proxyServer) handleAPIOutlookAccountCreate(w http.ResponseWriter, r *ht
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true, "id": id}, nil)
+}
+
+type outlookImportInput struct {
+	Text     string `json:"text"`
+	Protocol string `json:"protocol"` // auto / graph / imap
+}
+
+// handleAPIOutlookImport 批量导入 IMAP/Graph 账号。每行 邮箱----密码----client_id----refresh_token。
+// protocol=auto 时用 refresh_token 试换 token 自动判定(优先 Graph,失败退 IMAP);
+// 换到的首个 access token 一并入库。逐行处理,返回每行结果。
+func (p *proxyServer) handleAPIOutlookImport(w http.ResponseWriter, r *http.Request) {
+	var in outlookImportInput
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&in); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	forced := normalizeOutlookProtocol(in.Protocol)
+	auto := in.Protocol == "" || in.Protocol == "auto"
+
+	results := []map[string]any{}
+	okCount := 0
+	total := 0
+	for _, line := range strings.Split(in.Text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		total++
+		parts := strings.Split(line, "----")
+		if len(parts) < 4 {
+			results = append(results, map[string]any{"ok": false, "email": firstField(parts), "error": "格式应为 邮箱----密码----client_id----refresh_token"})
+			continue
+		}
+		email := strings.TrimSpace(parts[0])
+		password := strings.TrimSpace(parts[1])
+		clientID := strings.TrimSpace(parts[2])
+		refreshToken := strings.TrimSpace(parts[3])
+
+		proto, tj, err := p.importDetectAndMint(r.Context(), clientID, refreshToken, forced, auto)
+		if err != nil {
+			results = append(results, map[string]any{"ok": false, "email": email, "error": err.Error()})
+			continue
+		}
+		upd := outlookTokenUpdateFromGrant(tj, refreshToken)
+		_, created, serr := p.store.UpsertOutlookImport(r.Context(), email, password, clientID, proto, upd)
+		if serr != nil {
+			results = append(results, map[string]any{"ok": false, "email": email, "error": serr.Error()})
+			continue
+		}
+		okCount++
+		results = append(results, map[string]any{"ok": true, "email": email, "protocol": proto, "created": created})
+	}
+	writeJSON(w, map[string]any{"ok": true, "total": total, "ok_count": okCount, "results": results, "count": len(results)}, nil)
+}
+
+// importDetectAndMint 换取首个 token,并在 auto 模式下判定协议。
+func (p *proxyServer) importDetectAndMint(ctx context.Context, clientID, refreshToken, forced string, auto bool) (string, map[string]any, error) {
+	try := func(proto string) (map[string]any, error) {
+		return mintOutlookTokenByRefresh(ctx, p.proxiedTransport, clientID, outlookProtocolScope(proto), refreshToken)
+	}
+	if !auto {
+		tj, err := try(forced)
+		return forced, tj, err
+	}
+	// 自动:优先 Graph,失败退 IMAP。
+	if tj, err := try(protoGraph); err == nil {
+		return protoGraph, tj, nil
+	}
+	tj, err := try(protoIMAP)
+	if err != nil {
+		return "", nil, fmt.Errorf("Graph/IMAP 均换取失败: %v", err)
+	}
+	return protoIMAP, tj, nil
+}
+
+func firstField(parts []string) string {
+	if len(parts) > 0 {
+		return strings.TrimSpace(parts[0])
+	}
+	return ""
 }
 
 // handleAPIOutlookAccountCredentials 返回某行的邮箱 + 密码,供编辑弹窗回填。
@@ -255,6 +339,7 @@ const outlookHTML = `
     .email{font-weight:600}.sub{font-size:12px;color:var(--muted)}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#526074}
     .pill{display:inline-block;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:600}.st-ok{color:var(--green);background:#e9f7ef;border:1px solid #bfe6cf}.st-bad{color:var(--red);background:#fdecec;border:1px solid #f2c2c2}.st-none{color:var(--muted);background:#eef1f6;border:1px solid #e0e5ee}
     .gpt-yes{color:var(--green);background:#e9f7ef;border:1px solid #bfe6cf}.gpt-no{color:var(--muted);background:#eef1f6;border:1px solid #e0e5ee}
+    .proto-badge{display:inline-block;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:600}.proto-owa{color:#6f7787;background:#eef1f6;border:1px solid #e0e5ee}.proto-imap{color:#8a5a00;background:#fdf3e2;border:1px solid #f0d9ac}.proto-graph{color:#2f6fed;background:#eaf1ff;border:1px solid #c6d8fb}
     .token-ok{color:#137a4d}.token-warn{color:#b06d12;font-weight:600}.token-bad{color:var(--red);font-weight:600}.small{font-size:12px;color:var(--muted)}
     /* 操作列 4 个按钮排成 2×2 等宽网格,比一字排开窄得多,也不会参差换行 */
     td.actions{width:206px;min-width:206px}.act-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;width:194px}
@@ -320,7 +405,7 @@ const outlookHTML = `
     </nav>
   </aside>
   <main class="page">
-    <div class="top"><h1>OUTLOOK · 已登录账号<span class="count-badge" id="account-count"></span></h1><span class="master-toggle" title="每 10 分钟自动刷新一次全部账号的 token,让登录态在过期前被续上">定时刷新<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><button class="btn-primary" id="login-btn" type="button">+ 登录账号</button><button id="add-btn" type="button">+ 新增账号</button><button id="refresh-all-btn" type="button" title="逐个刷新所有有 token 的账号(后台异步执行)">刷新全部 Token</button><button class="batch-outlook-login-btn" id="batch-outlook-login-btn" type="button" title="对下方勾选、且保存了密码的账号,按顺序逐个自动登录 Outlook" disabled>登录</button><button class="batch-signup-btn" id="batch-signup-btn" type="button" title="对下方勾选的账号,按顺序逐个自动注册 GPT" disabled>注册GPT</button><button class="batch-signup-btn" id="batch-grok-signup-btn" type="button" title="对下方勾选、且未注册 Grok 的账号,按顺序逐个自动注册 Grok" disabled>注册Grok</button><button class="batch-login-btn" id="batch-login-btn" type="button" title="对下方勾选的账号,按顺序逐个登录 Codex" disabled>登录Codex</button><button class="batch-delete-btn" id="batch-delete-btn" type="button" title="删除下方勾选的账号(含 token 与 cookie)" disabled>批量删除</button></div>
+    <div class="top"><h1>OUTLOOK · 已登录账号<span class="count-badge" id="account-count"></span></h1><span class="master-toggle" title="每 10 分钟自动刷新一次全部账号的 token,让登录态在过期前被续上">定时刷新<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><button class="btn-primary" id="login-btn" type="button">+ 登录账号</button><button id="add-btn" type="button">+ 新增账号</button><button id="import-btn" type="button" title="粘贴 邮箱----密码----client_id----refresh_token 批量导入 IMAP/Graph 账号">批量导入</button><button id="refresh-all-btn" type="button" title="逐个刷新所有有 token 的账号(后台异步执行)">刷新全部 Token</button><button class="batch-outlook-login-btn" id="batch-outlook-login-btn" type="button" title="对下方勾选、且保存了密码的账号,按顺序逐个自动登录 Outlook" disabled>登录</button><button class="batch-signup-btn" id="batch-signup-btn" type="button" title="对下方勾选的账号,按顺序逐个自动注册 GPT" disabled>注册GPT</button><button class="batch-signup-btn" id="batch-grok-signup-btn" type="button" title="对下方勾选、且未注册 Grok 的账号,按顺序逐个自动注册 Grok" disabled>注册Grok</button><button class="batch-login-btn" id="batch-login-btn" type="button" title="对下方勾选的账号,按顺序逐个登录 Codex" disabled>登录Codex</button><button class="batch-delete-btn" id="batch-delete-btn" type="button" title="删除下方勾选的账号(含 token 与 cookie)" disabled>批量删除</button></div>
     <div class="notice">点「+ 登录账号」会弹出一个独立 profile 的 Chrome 窗口，你手动登录完成后自动抓取 cookie 与 token 入库（不会用你日常的 Chrome，也不会碰它的 cookie）。数据存在 <span class="mono">outlook_login_tokens</span> 表，与 outlook-login-automation skill 共用。点「刷新 Token」用库里 cookie 走 authorize?prompt=none 静默流程同时刷新 access / refresh token，无需重新登录。</div>
     <section class="panel">
       <div class="login-box" id="login-box">
@@ -338,12 +423,13 @@ const outlookHTML = `
         <div class="fi"><label for="filter-tags">标签</label><input id="filter-tags" type="text" placeholder="包含关键字" autocomplete="off"></div>
         <div class="fi"><label for="filter-codex">Codex</label><select id="filter-codex"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div><div class="fi"><label for="filter-grok">Grok</label><select id="filter-grok"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div>
         <div class="fi"><label for="filter-status">刷新状态</label><select id="filter-status"><option value="">全部</option><option value="ok">正常</option><option value="bad">失败</option><option value="none">未刷新</option></select></div>
+        <div class="fi"><label for="filter-protocol">协议</label><select id="filter-protocol"><option value="">全部</option><option value="owa">OWA</option><option value="imap">IMAP</option><option value="graph">Graph</option></select></div>
         <div class="fi"><label for="filter-gpt">注册GPT</label><select id="filter-gpt"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div><div class="fi"><label for="filter-grok-signup">注册Grok</label><select id="filter-grok-signup"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div>
         <div class="fi"><label for="filter-date-from">创建时间</label><input id="filter-date-from" type="date" title="起始日期(含)"><span class="filter-dash">~</span><input id="filter-date-to" type="date" title="结束日期(含)"></div>
         <button class="filter-clear" id="filter-clear" type="button">清空</button>
       </div>
       <table>
-        <thead><tr><th class="col-sel"><input type="checkbox" id="select-all-page" title="全选/取消本页"></th><th>账号</th><th>标签</th><th>Codex</th><th>Grok</th><th>套餐/租户</th><th>Access Token 过期</th><th>Cookie</th><th>刷新状态</th><th>创建时间</th><th>操作</th></tr></thead>
+        <thead><tr><th class="col-sel"><input type="checkbox" id="select-all-page" title="全选/取消本页"></th><th>账号</th><th>标签</th><th>Codex</th><th>Grok</th><th>协议</th><th>Access Token 过期</th><th>Cookie</th><th>刷新状态</th><th>创建时间</th><th>操作</th></tr></thead>
         <tbody id="account-rows"></tbody>
       </table>
       <div class="pager" id="pager"></div>
@@ -370,6 +456,16 @@ const outlookHTML = `
     <div class="modal-actions"><button id="send-cancel" type="button">取消</button><button class="btn-primary" id="send-submit" type="button">发送</button></div>
   </div>
 </div>
+<div class="modal-mask" id="import-mask">
+  <div class="modal">
+    <h2>批量导入账号</h2>
+    <div class="sub small">每行一个账号,格式:<span class="mono">邮箱----密码----client_id----refresh_token</span>。导入时会用 refresh_token 试换 token 自动判定协议(优先 Graph,失败退 IMAP),并把首个 access token 一并入库。</div>
+    <div class="field"><label for="imp-proto">协议</label><select id="imp-proto"><option value="auto">自动判定(推荐)</option><option value="graph">强制 Graph</option><option value="imap">强制 IMAP</option></select></div>
+    <div class="field"><label for="imp-text">账号数据</label><textarea id="imp-text" placeholder="user@outlook.com----password----9e5f94bc-...----M.C5..." style="min-height:180px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px"></textarea></div>
+    <div class="small" id="imp-result" style="max-height:160px;overflow:auto"></div>
+    <div class="modal-actions"><button id="import-cancel" type="button">取消</button><button class="btn-primary" id="import-submit" type="button">开始导入</button></div>
+  </div>
+</div>
 <script>
 const appEl=document.querySelector('.app');
 if(localStorage.getItem('sidebarCollapsed')==='1')appEl.classList.add('sidebar-collapsed');
@@ -385,6 +481,12 @@ function tokenText(v){
   const cls=left<=0?'token-bad':(left<3600000?'token-warn':'token-ok');
   const tip=left<=0?'（已过期）':'';
   return '<span class="'+cls+'">'+esc(fmtTime(v))+tip+'</span>';
+}
+// protocolBadge 渲染协议标签:owa(浏览器私有端点)/imap/graph。
+function protocolBadge(p){
+  const v=(p||'owa').toLowerCase();
+  const label={owa:'OWA',imap:'IMAP',graph:'Graph'}[v]||v.toUpperCase();
+  return '<span class="proto-badge proto-'+esc(v)+'">'+esc(label)+'</span>';
 }
 // needsLogin 判断这行是否还需要重新登录。重新登录只在静默刷新救不回来时才有意义,
 // 所以「有 token + 没过期 + 最近一次刷新没失败」的健康账号不显示「登录」按钮。
@@ -420,7 +522,7 @@ let pageSize=10;             // 每页条数
 let batchRunning=false;       // 批量任务进行中(禁用单账号/批量按钮,避免并发)
 const selectedIds=new Set();  // 已勾选账号 id(字符串),仅当前页有效:翻页/改每页条数即清空
 // 过滤条件:标签(子串)/Codex(是否)/刷新状态,由过滤栏控件驱动。
-const filters={email:'',tags:'',codex:'',grok:'',status:'',gpt:'',grokSignup:'',dateFrom:'',dateTo:''};
+const filters={email:'',tags:'',codex:'',grok:'',status:'',protocol:'',gpt:'',grokSignup:'',dateFrom:'',dateTo:''};
 function isCodexYes(a){return !!(a.has_codex_account||a.has_gpt_account)}
 function isGptYes(a){return !!(a.registered_gpt_account||a.has_gpt_account)}
 function isGrokYes(a){return !!a.has_grok_account}
@@ -439,6 +541,7 @@ function applyFilters(list){
     if(filters.grok==='yes'&&!isGrokYes(a))return false;
     if(filters.grok==='no'&&isGrokYes(a))return false;
     if(filters.status&&statusKind(a)!==filters.status)return false;
+    if(filters.protocol&&(a.protocol||'owa').toLowerCase()!==filters.protocol)return false;
     if(filters.gpt==='yes'&&!isGptYes(a))return false;
     if(filters.gpt==='no'&&isGptYes(a))return false;
     if(filters.grokSignup==='yes'&&!isGrokRegistered(a))return false;
@@ -483,7 +586,7 @@ function rowHtml(item){
     tagCell(item)+
     '<td>'+((item.has_codex_account||item.has_gpt_account)?'<span class="pill gpt-yes">是</span>':'<span class="pill gpt-no">否</span>')+'</td>'+
     '<td>'+(item.has_grok_account?'<span class="pill gpt-yes">是</span>':'<span class="pill gpt-no">否</span>')+'</td>'+
-    '<td><div class="sub">'+esc(item.token_type||'-')+'</div><div class="sub mono" title="'+esc(item.tenant_id||'')+'">'+esc((item.tenant_id||'').slice(0,12)||'-')+'</div></td>'+
+    '<td>'+protocolBadge(item.protocol)+'</td>'+
     '<td>'+tokenText(item.access_token_expires_at)+'</td>'+
     '<td class="sub">'+esc(item.cookie_count||0)+'</td>'+
     '<td>'+statusPill(item)+'</td>'+
@@ -701,6 +804,29 @@ function openModal(mode,id){
 function closeModal(){mask.classList.remove('show');fEmail.value='';fPassword.value='';editingId=null;modalMode='add'}
 document.getElementById('add-btn').addEventListener('click',()=>{fEmail.value='';fPassword.value='';openModal('add',null)});
 document.getElementById('login-btn').addEventListener('click',()=>{fEmail.value='';fPassword.value='';openModal('login',null)});
+// ===== 批量导入 IMAP/Graph 账号 =====
+const importMask=document.getElementById('import-mask');
+function closeImport(){importMask.classList.remove('show')}
+document.getElementById('import-btn').addEventListener('click',()=>{document.getElementById('imp-result').innerHTML='';importMask.classList.add('show');document.getElementById('imp-text').focus()});
+document.getElementById('import-cancel').addEventListener('click',closeImport);
+importMask.addEventListener('click',e=>{if(e.target===importMask)closeImport()});
+document.getElementById('import-submit').addEventListener('click',async()=>{
+  const btn=document.getElementById('import-submit');
+  const text=document.getElementById('imp-text').value.trim();
+  const proto=document.getElementById('imp-proto').value;
+  const box=document.getElementById('imp-result');
+  if(!text){box.innerHTML='<span class="token-bad">请粘贴账号数据</span>';return}
+  btn.disabled=true;btn.textContent='导入中…';box.innerHTML='正在逐个换取 token 并入库,请稍候…';
+  try{
+    const rsp=await fetch('/api/outlook/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,protocol:proto})});
+    const data=await rsp.json();
+    if(!rsp.ok)throw new Error(data.error||await rsp.text());
+    const rows=(data.results||[]).map(r=>'<div>'+(r.ok?'<span class="token-ok">✓</span>':'<span class="token-bad">✗</span>')+' '+esc(r.email||'-')+(r.ok?(' · '+esc(r.protocol)+(r.created?' · 新增':' · 更新')):(' · '+esc(r.error||'失败')))+'</div>').join('');
+    box.innerHTML='<div style="margin-bottom:6px">成功 '+data.ok+' / 共 '+data.total+'</div>'+rows;
+    await loadAccounts();
+  }catch(err){box.innerHTML='<span class="token-bad">导入失败：'+esc(err.message)+'</span>'}
+  finally{btn.disabled=false;btn.textContent='开始导入'}
+});
 document.getElementById('modal-cancel').addEventListener('click',closeModal);
 mask.addEventListener('click',e=>{if(e.target===mask)closeModal()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&mask.classList.contains('show'))closeModal()});
@@ -978,6 +1104,7 @@ function onFilterChange(){
   filters.codex=document.getElementById('filter-codex').value;
   filters.grok=document.getElementById('filter-grok').value;
   filters.status=document.getElementById('filter-status').value;
+  filters.protocol=document.getElementById('filter-protocol').value;
   filters.gpt=document.getElementById('filter-gpt').value;
   filters.grokSignup=document.getElementById('filter-grok-signup').value;
   filters.dateFrom=document.getElementById('filter-date-from').value;
@@ -989,6 +1116,7 @@ document.getElementById('filter-tags').addEventListener('input',onFilterChange);
 document.getElementById('filter-codex').addEventListener('change',onFilterChange);
 document.getElementById('filter-grok').addEventListener('change',onFilterChange);
 document.getElementById('filter-status').addEventListener('change',onFilterChange);
+document.getElementById('filter-protocol').addEventListener('change',onFilterChange);
 document.getElementById('filter-gpt').addEventListener('change',onFilterChange);
 document.getElementById('filter-grok-signup').addEventListener('change',onFilterChange);
 document.getElementById('filter-date-from').addEventListener('change',onFilterChange);
@@ -999,6 +1127,7 @@ document.getElementById('filter-clear').addEventListener('click',()=>{
   document.getElementById('filter-codex').value='';
   document.getElementById('filter-grok').value='';
   document.getElementById('filter-status').value='';
+  document.getElementById('filter-protocol').value='';
   document.getElementById('filter-gpt').value='';
   document.getElementById('filter-grok-signup').value='';
   document.getElementById('filter-date-from').value='';

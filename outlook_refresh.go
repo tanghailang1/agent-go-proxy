@@ -126,6 +126,15 @@ func (p *proxyServer) refreshOutlookToken(ctx context.Context, id int64) (Outloo
 }
 
 func (p *proxyServer) refreshOutlookTokenOnce(ctx context.Context, id int64) (OutlookAccount, error) {
+	// imap/graph 走 refresh_token grant(无 cookie);owa 走下面的 cookie 静默授权。
+	tc, err := p.store.GetOutlookTokenContext(ctx, id)
+	if err != nil {
+		return OutlookAccount{}, err
+	}
+	if tc.Protocol == protoIMAP || tc.Protocol == protoGraph {
+		return p.refreshOutlookByRefreshToken(ctx, id, tc)
+	}
+
 	email, cookiesJSON, userAgent, _, err := p.store.GetOutlookRefreshInput(ctx, id)
 	if err != nil {
 		return OutlookAccount{}, err

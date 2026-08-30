@@ -853,6 +853,12 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.ensureColumn(ctx, "outlook_login_tokens", "registered_grok_account", "TINYINT(1) NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
+	// protocol 决定这行 token 走哪套邮件协议:owa(cookie 静默授权 + outlook.live.com 私有端点,
+	// 历史账号默认)、imap(refresh_token 换 IMAP/SMTP scope + outlook.office365.com)、
+	// graph(refresh_token 换 Graph scope + graph.microsoft.com)。存量行没这列时按 owa 兜底。
+	if err := s.ensureColumn(ctx, "outlook_login_tokens", "protocol", "VARCHAR(16) NOT NULL DEFAULT 'owa' AFTER email"); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -3138,6 +3144,7 @@ func nullJSON(raw []byte) any {
 type OutlookAccount struct {
 	ID                    int64     `json:"id"`
 	Email                 string    `json:"email"`
+	Protocol              string    `json:"protocol"` // owa / imap / graph
 	DisplayName           string    `json:"display_name"`
 	Tags                  string    `json:"tags"`
 	TenantID              string    `json:"tenant_id"`
@@ -3175,7 +3182,7 @@ type OutlookAccount struct {
 // Codex 登录标记以历史列 has_gpt_account 为准;该列为 0 的行才按邮箱关联 openai_accounts
 // 复算一次。注册标记 registered_gpt_account 独立维护;Codex 已登录时会顺手视为已注册并回写。
 func (s *Store) ListOutlookAccounts(ctx context.Context) ([]OutlookAccount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.email, COALESCE(t.display_name,''), COALESCE(t.tags,''), COALESCE(t.tenant_id,''), COALESCE(t.scope,''),
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.email, COALESCE(t.protocol,'owa'), COALESCE(t.display_name,''), COALESCE(t.tags,''), COALESCE(t.tenant_id,''), COALESCE(t.scope,''),
 		COALESCE(t.token_type,''), COALESCE(CHAR_LENGTH(t.access_token),0), COALESCE(CHAR_LENGTH(t.refresh_token),0),
 		COALESCE(t.expires_in,0), COALESCE(t.refresh_token_expires_in,0), COALESCE(t.cookie_count,0),
 		t.token_issued_at, t.access_token_expires_at, t.refresh_token_expires_at,
@@ -3197,7 +3204,7 @@ func (s *Store) ListOutlookAccounts(ctx context.Context) ([]OutlookAccount, erro
 		var a OutlookAccount
 		var issuedAt, accessExp, refreshExp sql.NullTime
 		var storedCodex, storedRegistered, storedGrokRegistered, hasCodex, hasGrok, hasPassword int64
-		if err := rows.Scan(&a.ID, &a.Email, &a.DisplayName, &a.Tags, &a.TenantID, &a.Scope,
+		if err := rows.Scan(&a.ID, &a.Email, &a.Protocol, &a.DisplayName, &a.Tags, &a.TenantID, &a.Scope,
 			&a.TokenType, &a.AccessTokenLen, &a.RefreshTokenLen,
 			&a.ExpiresIn, &a.RefreshTokenExpiresIn, &a.CookieCount,
 			&issuedAt, &accessExp, &refreshExp,
@@ -3322,7 +3329,7 @@ func (s *Store) GetOutlookAccountEmail(ctx context.Context, id int64) (string, e
 
 // GetOutlookAccountByID 取单行元数据(刷新完成后回读返回给前端)。
 func (s *Store) GetOutlookAccountByID(ctx context.Context, id int64) (OutlookAccount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, email, COALESCE(display_name,''), COALESCE(tags,''), COALESCE(tenant_id,''), COALESCE(scope,''),
+	rows, err := s.db.QueryContext(ctx, `SELECT id, email, COALESCE(protocol,'owa'), COALESCE(display_name,''), COALESCE(tags,''), COALESCE(tenant_id,''), COALESCE(scope,''),
 		COALESCE(token_type,''), COALESCE(CHAR_LENGTH(access_token),0), COALESCE(CHAR_LENGTH(refresh_token),0),
 		COALESCE(expires_in,0), COALESCE(refresh_token_expires_in,0), COALESCE(cookie_count,0),
 		token_issued_at, access_token_expires_at, refresh_token_expires_at,
@@ -3343,7 +3350,7 @@ func (s *Store) GetOutlookAccountByID(ctx context.Context, id int64) (OutlookAcc
 	var a OutlookAccount
 	var issuedAt, accessExp, refreshExp sql.NullTime
 	var hasCodex, registeredGPT, registeredGrok, hasGrok, hasPassword int64
-	if err := rows.Scan(&a.ID, &a.Email, &a.DisplayName, &a.Tags, &a.TenantID, &a.Scope,
+	if err := rows.Scan(&a.ID, &a.Email, &a.Protocol, &a.DisplayName, &a.Tags, &a.TenantID, &a.Scope,
 		&a.TokenType, &a.AccessTokenLen, &a.RefreshTokenLen,
 		&a.ExpiresIn, &a.RefreshTokenExpiresIn, &a.CookieCount,
 		&issuedAt, &accessExp, &refreshExp,
@@ -3637,6 +3644,94 @@ func isDuplicateKeyErr(err error) bool {
 func (s *Store) GetOutlookAccessToken(ctx context.Context, id int64) (accessToken, email string, err error) {
 	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(access_token,''), email FROM outlook_login_tokens WHERE id=?`, id).Scan(&accessToken, &email)
 	return
+}
+
+// outlookTokenContext 是「按协议取可用 access token」需要的一整套输入。
+type outlookTokenContext struct {
+	Email                string
+	Protocol             string
+	ClientID             string
+	RefreshToken         string
+	AccessToken          string
+	AccessTokenExpiresAt time.Time
+	CookiesJSON          string
+	UserAgent            string
+	Scope                string
+}
+
+// GetOutlookTokenContext 取某行「换/用 token」所需的全部字段(协议、client_id、refresh_token、
+// 当前 access_token 及过期时间、cookie、UA)。imap/graph 用 refresh_token 换,owa 用 cookie 静默授权。
+func (s *Store) GetOutlookTokenContext(ctx context.Context, id int64) (outlookTokenContext, error) {
+	var tc outlookTokenContext
+	var exp sql.NullTime
+	err := s.db.QueryRowContext(ctx, `SELECT email, COALESCE(protocol,'owa'), COALESCE(client_id,''),
+			COALESCE(refresh_token,''), COALESCE(access_token,''), access_token_expires_at,
+			COALESCE(cookies_json,''), COALESCE(user_agent,''), COALESCE(scope,'')
+		FROM outlook_login_tokens WHERE id=?`, id).
+		Scan(&tc.Email, &tc.Protocol, &tc.ClientID, &tc.RefreshToken, &tc.AccessToken, &exp,
+			&tc.CookiesJSON, &tc.UserAgent, &tc.Scope)
+	if err != nil {
+		return outlookTokenContext{}, err
+	}
+	if exp.Valid {
+		tc.AccessTokenExpiresAt = exp.Time
+	}
+	if tc.Protocol == "" {
+		tc.Protocol = "owa"
+	}
+	return tc, nil
+}
+
+// GetOutlookProtocol 取某行协议(owa/imap/graph),缺省 owa。
+func (s *Store) GetOutlookProtocol(ctx context.Context, id int64) (string, error) {
+	var proto string
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(protocol,'owa') FROM outlook_login_tokens WHERE id=?`, id).Scan(&proto)
+	if proto == "" {
+		proto = "owa"
+	}
+	return proto, err
+}
+
+// UpsertOutlookImport 批量导入一行(邮箱----密码----client_id----refresh_token + 协议 + 首次换到的 token)。
+// 按邮箱定位:已存在则更新协议/凭据/token(密码非空才覆盖),不存在则插入。返回 (id, 是否新建)。
+func (s *Store) UpsertOutlookImport(ctx context.Context, email, password, clientID, protocol string, u outlookTokenUpdate) (int64, bool, error) {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return 0, false, errors.New("邮箱不能为空")
+	}
+	now := time.Now()
+	var id int64
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM outlook_login_tokens WHERE email=? ORDER BY updated_at DESC, id DESC LIMIT 1`, email).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		res, insErr := s.db.ExecContext(ctx, `INSERT INTO outlook_login_tokens
+				(email, password, protocol, client_id, scope, token_type, access_token, refresh_token,
+				 expires_in, access_token_expires_at, token_issued_at, cookie_count,
+				 last_refresh_status, created_at, updated_at)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)`,
+			email, password, protocol, clientID, u.Scope, u.TokenType, u.AccessToken, u.RefreshToken,
+			nullInt(u.ExpiresIn), u.AccessTokenExpiresAt, u.TokenIssuedAt, "imported", now, now)
+		if insErr != nil {
+			return 0, false, insErr
+		}
+		newID, _ := res.LastInsertId()
+		return newID, true, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE outlook_login_tokens SET
+			protocol=?, client_id=?, scope=?, token_type=?, access_token=?, refresh_token=?,
+			expires_in=?, access_token_expires_at=?, token_issued_at=?,
+			password=IF(?='', password, ?),
+			last_refresh_status='imported', last_refresh_error=NULL, updated_at=?
+		WHERE id=?`,
+		protocol, clientID, u.Scope, u.TokenType, u.AccessToken, u.RefreshToken,
+		nullInt(u.ExpiresIn), u.AccessTokenExpiresAt, u.TokenIssuedAt,
+		password, password, now, id)
+	if err != nil {
+		return 0, false, err
+	}
+	return id, false, nil
 }
 
 // GetOutlookIDByEmail 按邮箱定位账号主键(取最近更新的一条),供「按邮箱取验证码」接口用。

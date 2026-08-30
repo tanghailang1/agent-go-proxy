@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
+	"net/mail"
 	"regexp"
 	"runtime"
 	"strings"
@@ -443,27 +443,20 @@ func (p *proxyServer) fetchFreshGPTCode(ctx context.Context, email string, notBe
 	if err != nil {
 		return "", fmt.Errorf("邮箱 %s 不在 outlook_login_tokens: %w", email, err)
 	}
-	listURL := fmt.Sprintf("%s/me/mailfolders/inbox/messages?$top=1&$select=Id,Subject,From,ReceivedDateTime,BodyPreview&$orderby=ReceivedDateTime%%20desc", outlookMailAPIBase)
 	for i := 0; i < attempts; i++ {
-		listData, ferr := p.outlookMailFetch(ctx, id, func() string { return listURL }, outlookMailListPrefer)
+		// 按协议取收件箱最近几封(owa/imap/graph 统一走 inboxCandidatesDispatch),
+		// 从新到旧找「发件人/主题含 openai|chatgpt 且晚于 notBefore」的那封解析验证码。
+		candidates, ferr := p.inboxCandidatesDispatch(ctx, id, 3)
 		if ferr == nil {
-			if msgs := summarizeOutlookMail(listData); len(msgs) > 0 {
-				latest := msgs[0]
-				from := strings.ToLower(asString(latest["from"]))
-				subject := strings.ToLower(asString(latest["subject"]))
-				received := parseOutlookTime(asString(latest["received"]))
+			for _, c := range candidates {
+				from := strings.ToLower(c.From)
+				subject := strings.ToLower(c.Subject)
+				received := parseOutlookTime(c.Received)
 				isOpenAI := strings.Contains(from, "openai") || strings.Contains(from, "chatgpt") ||
 					strings.Contains(subject, "openai") || strings.Contains(subject, "chatgpt")
 				isFresh := notBefore.IsZero() || (!received.IsZero() && !received.Before(notBefore.Add(-2*time.Second)))
 				if isOpenAI && isFresh {
-					mid := asString(latest["id"])
-					getURL := fmt.Sprintf("%s/me/messages/%s?$select=Id,Subject,From,ReceivedDateTime,Body", outlookMailAPIBase, url.QueryEscape(mid))
-					msgData, merr := p.outlookMailFetch(ctx, id, func() string { return getURL }, `outlook.body-content-type="text"`)
-					text := asString(latest["preview"]) + "\n" + asString(latest["subject"])
-					if merr == nil {
-						text = asString(reshapeOutlookMessage(msgData)["body"]) + "\n" + text
-					}
-					if code := extractVerificationCode(text); code != "" {
+					if code := extractVerificationCode(c.Text); code != "" {
 						return code, nil
 					}
 				}
@@ -482,10 +475,14 @@ func parseOutlookTime(v string) time.Time {
 	if v == "" {
 		return time.Time{}
 	}
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05Z"} {
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05Z", time.RFC1123Z, time.RFC1123} {
 		if t, err := time.Parse(layout, v); err == nil {
 			return t
 		}
+	}
+	// IMAP 的 Date 头是 RFC2822,交给 net/mail 兜底解析。
+	if t, err := mail.ParseDate(v); err == nil {
+		return t
 	}
 	return time.Time{}
 }

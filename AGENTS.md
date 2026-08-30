@@ -163,13 +163,32 @@ OPENAI 页右上角两个批量按钮 = 对每个账号各点一次操作列的�
 
 ## OUTLOOK 邮箱账号
 
-`OUTLOOK` 页（`/outlook`，`outlook_web.go` + `outlook_refresh.go` + `outlook_mail.go`）管理注册 GPT 账号用的 Outlook 邮箱：读 `outlook_login_tokens` 表、免登录刷新 Token、直接看邮件和取验证码。**这块与代理转发无关**，纯配套工具。
+`OUTLOOK` 页（`/outlook`，`outlook_web.go` + `outlook_refresh.go` + `outlook_mail.go` + `outlook_protocol.go` + `outlook_graph.go` + `outlook_imap.go`）管理注册 GPT 账号用的 Outlook 邮箱：读 `outlook_login_tokens` 表、免登录刷新 Token、直接看邮件和取验证码。**这块与代理转发无关**，纯配套工具。
 
 表的权威 schema 归 `outlook-login-automation` skill（登录自动化）所有；本工程 `migrate` 里用同样的 `CREATE TABLE IF NOT EXISTS` 兜底，保证 skill 从没跑过时页面查询不因缺表报错，skill 建过表时是空操作。
 
+### 多协议支持（OWA / IMAP / Graph）
+
+一个 Outlook 账号可用三种邮件协议之一，由 `outlook_login_tokens.protocol` 列（`ensureColumn` 补的 `VARCHAR(16) DEFAULT 'owa'`，**存量行默认 `owa`**）决定。三者在「怎么换 token」和「邮件走哪套端点」上完全不同，转发主干无关，只影响这套配套工具。
+
+| 协议 | token 怎么来 | 凭据 | 读信端点 | 发信端点 |
+| --- | --- | --- | --- | --- |
+| `owa` | cookie 静默授权（`authorize?prompt=none` + PKCE） | `cookies_json` | `outlook.live.com/api/beta`（`MSAuth1.0 usertoken`） | OWA `service.svc?action=CreateItem` |
+| `imap` | `refresh_token` grant 换 IMAP/SMTP scope | `refresh_token` + `client_id` | `outlook.office365.com:993`（XOAUTH2，手写 IMAP） | `smtp.office365.com:587`（STARTTLS + XOAUTH2） |
+| `graph` | `refresh_token` grant 换 Graph scope | `refresh_token` + `client_id` | `graph.microsoft.com/v1.0/me/messages` | `graph.microsoft.com/v1.0/me/sendMail` |
+
+- **scope（`outlookProtocolScope`，都带 `offline_access` 才会滚动返回新 refresh_token）**：graph 用 `https://graph.microsoft.com/.default`（实测单独申请 `Mail.Read` 会 `AADSTS70000` 被拒，`.default` 才通）；imap 用 `IMAP.AccessAsUser.All` + `SMTP.Send`；owa 沿用历史的 `MBI_SSL`。
+- **token 获取统一入口 `ensureOutlookToken`**（`outlook_protocol.go`）：owa 直接返回库里 access_token（过期由读信 401 重试用 cookie 刷）；imap/graph 库里 token 没过期（留 60s 余量）直接用，否则用 `refreshOutlookByRefreshToken` 现换一套写回。`refreshOutlookTokenOnce` 也按协议分流，所以「刷新 Token」按钮 / 刷新全部 / 定时刷新对 imap/graph 走的都是 refresh_token grant。
+- **刷新必须把轮换出的新 refresh_token 写回**（`outlookTokenUpdateFromGrant` 里 `firstNonEmpty(new, old)` 保底，绝不清空），否则旧的一次性用完就再也换不了。
+- **读信/发信/取码按协议分流**（`outlook_mail.go` 的 `mailListDispatch` / `mailMessageDispatch` / `inboxCandidatesDispatch` / `mailSendDispatch`）：三协议各自实现后**归一化成同一套前端结构**（`{id,subject,from,from_name,received,is_read,preview}` 等），邮件页前端零改动。GPT 注册取码 `fetchFreshGPTCode` 也改成走 `inboxCandidatesDispatch`，不再写死 OWA。
+- **手写 IMAP/SMTP（`outlook_imap.go`，零第三方依赖，风格对齐 `cdp_ws.go`）**：`readLogicalLine` 处理 IMAP literal（`{N}` 读定长字节），FETCH 响应按出现顺序把每个 `* N FETCH` 配一个头部 literal；**IMAP 的 UID 只在单文件夹内唯一**，所以列表把 `id` 拼成 `<folderKey>:<uid>`，详情页据此重新 `SELECT`。SMTP 用 `net/smtp` + 自实现 `XOAUTH2` Auth。
+- **裸 TCP 走本地代理 7899 的 CONNECT 隧道 + TLS**（`dialOutlookTLS` / `dialViaLocalProxy`），代理不可用自动回落直连，和其它 OUTLOOK 出站同一出口。
+- **批量导入（顶栏「批量导入」→ `POST /api/outlook/import`）**：粘贴 `邮箱----密码----client_id----refresh_token` 每行一条，`auto` 模式用 refresh_token 试换判定协议（**优先 Graph，失败退 IMAP**），换到的首个 access token 一并入库（`UpsertOutlookImport` 按邮箱 upsert）。
+- **已知坑**：⚠️ **IMAP 是否可用取决于每个邮箱服务端有没有开 IMAP**——个人 Outlook 号常默认关闭，认证会过但随后回 `User is authenticated but not connected`（不是代码问题，是邮箱侧开关）。这类批量注册号建议用 **Graph**（一定通）。⚠️ 用 `MBI_SSL`（owa scope）去换第三方 client 的 token 会 `AADSTS70011 invalid_scope`——第三方 client 没被预授权那个一方 OWA scope，这也是这批导入号只能走 imap/graph 的根因。
+
 ### 账号列表
 
-- 列：账号（邮箱 + display_name）、GPT 账号、套餐/租户、Access Token 过期、Refresh Token 过期、Cookie 数、刷新状态、更新时间、操作。
+- 列：账号（邮箱 + display_name）、标签、Codex、Grok、**协议**（OWA/IMAP/Graph 彩色徽章，取代旧的「套餐/租户」列）、Access Token 过期、Cookie 数、刷新状态、创建时间、操作。过滤栏也有「协议」下拉。
 - 过期时间按剩余时长着色：已过期红、1 小时内到期黄、其余绿；零值/空显示「未知」。
 - **列表接口不返回任何 token/cookie 明文**（与 OPENAI 页一致），只返回长度和过期时间等元数据。例外是 `credentials` 接口，见下。
 - 整行点击进该账号的邮件页 `/outlook/accounts/{id}`。
@@ -177,6 +196,7 @@ OPENAI 页右上角两个批量按钮 = 对每个账号各点一次操作列的�
 - `GET /api/outlook/valid-emails` 返回「有 access token 且未过期」的邮箱列表，供外部脚本挑可用邮箱。过期判断放在 Go 里用 `time.Now()` 比，不走 MySQL `NOW()`（避开时区坑）。
 - `GET /api/outlook/unregistered-emails` 返回「还没注册 GPT 账号」的邮箱列表（`has_gpt_account=0`），供批量注册流程挑下一个邮箱。判定复用 `ListOutlookAccounts`，所以标记为 0 的行会先关联 `openai_accounts` 复算并回写——刚注册完的邮箱下一次调用立刻消失。同一邮箱可能有多行（唯一键是 `email+client_id+scope`），这里按邮箱去重保留最近更新的一条；带 `?valid=1` 时再叠加「token 未过期」条件。两个接口返回结构一致：`{ok,count,emails}`。
 - **过滤 / 分页 / 勾选**：过滤栏（邮箱、标签、Codex、Grok、刷新状态、注册GPT、注册Grok、创建时间区间、清空）+ 表头「全选本页」+ 每行复选框 + 底部分页条（10/20/50/100 每页）。勾选集合 `selectedIds` **仅当前页有效——翻页或改每页条数即 `clear()`**（早期是「跨页保持」，后按需求改成翻页即清空，避免批量按钮上的累计计数与当前页可见勾选对不上）。
+- 顶栏还有 `批量导入` 按钮（导入 IMAP/Graph 账号，见「多协议支持」）。
 - **批量操作按钮**（顶栏，对勾选账号按顺序逐个跑，复用单账号接口）：`登录`（批量自动登录 Outlook，只对存了密码的）、`注册GPT`、`登录Codex`、`批量删除`。批量删除循环调 `DELETE /api/outlook/accounts/{id}`，二次确认后逐个删（含 token 与 cookie）。顶栏 `.top` 加了 `flex-wrap`，按钮一行放不下自动换行。
 
 ### 页面手动登录（拉起独立 Chrome）

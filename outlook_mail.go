@@ -265,6 +265,53 @@ func (p *proxyServer) sendOutlookMailByAccount(ctx context.Context, id int64, ur
 	return err
 }
 
+// splitRecipients 只做收件人拆分与校验(供发信回执用),不涉及协议。
+func splitRecipients(to string) ([]string, error) {
+	out := []string{}
+	for _, addr := range outlookRecipientSplit.Split(strings.TrimSpace(to), -1) {
+		addr = strings.TrimSpace(addr)
+		if addr == "" {
+			continue
+		}
+		if !strings.Contains(addr, "@") {
+			return nil, fmt.Errorf("收件人地址不合法: %s", addr)
+		}
+		out = append(out, addr)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("请填写收件人")
+	}
+	return out, nil
+}
+
+// mailSendDispatch 按账号协议发信:owa 走 service.svc,graph 走 /me/sendMail,imap 走 SMTP。
+func (p *proxyServer) mailSendDispatch(ctx context.Context, id int64, in outlookSendInput) error {
+	proto, err := p.store.GetOutlookProtocol(ctx, id)
+	if err != nil {
+		return err
+	}
+	switch proto {
+	case protoGraph, protoIMAP:
+		token, email, _, terr := p.ensureOutlookToken(ctx, id)
+		if terr != nil {
+			return terr
+		}
+		if token == "" {
+			return errors.New("该账号还没有可用 token,无法发信")
+		}
+		if proto == protoGraph {
+			return p.graphSend(ctx, token, in)
+		}
+		return p.imapSMTPSend(ctx, email, token, in)
+	default:
+		payload, _, berr := buildOutlookSendPayload(in)
+		if berr != nil {
+			return berr
+		}
+		return p.sendOutlookMailByAccount(ctx, id, payload)
+	}
+}
+
 // handleAPIOutlookAccountSend 行内「发邮件」:POST /api/outlook/accounts/{id}/send
 // 用这一行账号的 token 发,前端只传收件人/主题/正文。
 func (p *proxyServer) handleAPIOutlookAccountSend(w http.ResponseWriter, r *http.Request) {
@@ -278,12 +325,12 @@ func (p *proxyServer) handleAPIOutlookAccountSend(w http.ResponseWriter, r *http
 		http.Error(w, "invalid json body", http.StatusBadRequest)
 		return
 	}
-	payload, addresses, err := buildOutlookSendPayload(in)
+	addresses, err := splitRecipients(in.To)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := p.sendOutlookMailByAccount(r.Context(), id, payload); err != nil {
+	if err := p.mailSendDispatch(r.Context(), id, in); err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -319,7 +366,7 @@ func (p *proxyServer) handleAPIOutlookMailSend(w http.ResponseWriter, r *http.Re
 			http.Error(w, lookupErr.Error(), http.StatusInternalServerError)
 			return
 		}
-		if err := p.sendOutlookMailByAccount(r.Context(), id, payload); err != nil {
+		if err := p.mailSendDispatch(r.Context(), id, in); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -355,6 +402,169 @@ func (p *proxyServer) handleOutlookAccountMail(w http.ResponseWriter, r *http.Re
 	}
 }
 
+// mailTextCandidate 是「取验证码」用的一封候选邮件:主题/发件人/时间 + 已拼好的可解析文本。
+// 三种协议各自实现取候选,验证码解析逻辑共用。
+type mailTextCandidate struct {
+	Subject  string
+	From     string
+	Received string
+	Text     string
+}
+
+// ---- 按协议分流的读信 ----
+
+// mailListDispatch 按协议列邮件,统一返回归一化摘要 + 下一页游标(owa/graph 是 URL,imap 是偏移量)。
+func (p *proxyServer) mailListDispatch(ctx context.Context, id int64, folder string, top int, next string) ([]map[string]any, string, error) {
+	proto, err := p.store.GetOutlookProtocol(ctx, id)
+	if err != nil {
+		return nil, "", err
+	}
+	switch proto {
+	case protoGraph:
+		if next != "" {
+			if u, e := url.Parse(next); e != nil || !strings.EqualFold(u.Host, "graph.microsoft.com") {
+				return nil, "", errors.New("invalid next link")
+			}
+		}
+		token, _, _, e := p.ensureOutlookToken(ctx, id)
+		if e != nil {
+			return nil, "", e
+		}
+		return p.graphMailList(ctx, token, folder, top, next)
+	case protoIMAP:
+		offset := 0
+		if next != "" {
+			if !isAllDigits(next) {
+				return nil, "", errors.New("invalid next cursor")
+			}
+			offset, _ = strconv.Atoi(next)
+		}
+		token, email, _, e := p.ensureOutlookToken(ctx, id)
+		if e != nil {
+			return nil, "", e
+		}
+		msgs, remaining, e := p.imapMailList(ctx, email, token, folder, top, offset)
+		if e != nil {
+			return nil, "", e
+		}
+		nl := ""
+		if remaining > 0 {
+			nl = strconv.Itoa(offset + len(msgs))
+		}
+		return msgs, nl, nil
+	default:
+		return p.owaMailList(ctx, id, folder, top, next)
+	}
+}
+
+// owaMailList 是历史 OWA 列表逻辑(outlook.live.com/api/beta),含 401 静默刷新。
+func (p *proxyServer) owaMailList(ctx context.Context, id int64, folder string, top int, next string) ([]map[string]any, string, error) {
+	if next != "" {
+		if u, perr := url.Parse(next); perr != nil || !strings.EqualFold(u.Host, "outlook.live.com") {
+			return nil, "", errors.New("invalid next link")
+		}
+	}
+	buildURL := func() string {
+		if next != "" {
+			return next
+		}
+		return fmt.Sprintf("%s/me/mailfolders/%s/messages?$top=%d&$select=Id,Subject,From,ReceivedDateTime,BodyPreview,IsRead&$orderby=ReceivedDateTime%%20desc",
+			outlookMailAPIBase, folder, top)
+	}
+	data, err := p.outlookMailFetch(ctx, id, buildURL, outlookMailListPrefer)
+	if err != nil {
+		return nil, "", err
+	}
+	return summarizeOutlookMail(data), asString(data["@odata.nextLink"]), nil
+}
+
+// mailMessageDispatch 按协议取单封邮件正文。
+func (p *proxyServer) mailMessageDispatch(ctx context.Context, id int64, mid, bodyType string) (map[string]any, error) {
+	proto, err := p.store.GetOutlookProtocol(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	switch proto {
+	case protoGraph:
+		token, _, _, e := p.ensureOutlookToken(ctx, id)
+		if e != nil {
+			return nil, e
+		}
+		return p.graphMailMessage(ctx, token, mid, bodyType)
+	case protoIMAP:
+		token, email, _, e := p.ensureOutlookToken(ctx, id)
+		if e != nil {
+			return nil, e
+		}
+		return p.imapMailMessage(ctx, email, token, mid, bodyType)
+	default:
+		buildURL := func() string {
+			return fmt.Sprintf("%s/me/messages/%s?$select=Id,Subject,From,ToRecipients,ReceivedDateTime,Body,IsRead,ConversationId",
+				outlookMailAPIBase, url.QueryEscape(mid))
+		}
+		prefer := fmt.Sprintf(`outlook.body-content-type="%s"`, bodyType)
+		data, e := p.outlookMailFetch(ctx, id, buildURL, prefer)
+		if e != nil {
+			return nil, e
+		}
+		return reshapeOutlookMessage(data), nil
+	}
+}
+
+// inboxCandidatesDispatch 按协议取收件箱最近 top 封的可解析文本,供验证码提取。
+func (p *proxyServer) inboxCandidatesDispatch(ctx context.Context, id int64, top int) ([]mailTextCandidate, error) {
+	proto, err := p.store.GetOutlookProtocol(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	switch proto {
+	case protoGraph:
+		token, _, _, e := p.ensureOutlookToken(ctx, id)
+		if e != nil {
+			return nil, e
+		}
+		return p.graphInboxCandidates(ctx, token, top)
+	case protoIMAP:
+		token, email, _, e := p.ensureOutlookToken(ctx, id)
+		if e != nil {
+			return nil, e
+		}
+		return p.imapInboxCandidates(ctx, email, token, top)
+	default:
+		return p.owaInboxCandidates(ctx, id, top)
+	}
+}
+
+// owaInboxCandidates 走 OWA:先列收件箱最近邮件,再逐封取纯文本正文。
+func (p *proxyServer) owaInboxCandidates(ctx context.Context, id int64, top int) ([]mailTextCandidate, error) {
+	listURL := fmt.Sprintf("%s/me/mailfolders/inbox/messages?$top=%d&$select=Id,Subject,From,ReceivedDateTime,BodyPreview&$orderby=ReceivedDateTime%%20desc", outlookMailAPIBase, top)
+	listData, err := p.outlookMailFetch(ctx, id, func() string { return listURL }, outlookMailListPrefer)
+	if err != nil {
+		return nil, err
+	}
+	msgs := summarizeOutlookMail(listData)
+	out := make([]mailTextCandidate, 0, len(msgs))
+	for _, candidate := range msgs {
+		mid := asString(candidate["id"])
+		if mid == "" {
+			continue
+		}
+		getURL := fmt.Sprintf("%s/me/messages/%s?$select=Id,Subject,From,ReceivedDateTime,Body", outlookMailAPIBase, url.QueryEscape(mid))
+		msgData, err := p.outlookMailFetch(ctx, id, func() string { return getURL }, `outlook.body-content-type="text"`)
+		if err != nil {
+			return nil, err
+		}
+		msg := reshapeOutlookMessage(msgData)
+		out = append(out, mailTextCandidate{
+			Subject:  asString(msg["subject"]),
+			From:     asString(msg["from"]),
+			Received: asString(msg["received"]),
+			Text:     strings.Join([]string{asString(msg["body"]), asString(candidate["preview"]), asString(msg["subject"])}, "\n"),
+		})
+	}
+	return out, nil
+}
+
 // handleAPIOutlookMailList 邮件分页列表。folder + top,或直接用上一页返回的 next(OData @odata.nextLink)。
 func (p *proxyServer) handleAPIOutlookMailList(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
@@ -372,30 +582,15 @@ func (p *proxyServer) handleAPIOutlookMailList(w http.ResponseWriter, r *http.Re
 	if v, e := strconv.Atoi(q.Get("top")); e == nil && v > 0 && v <= 100 {
 		top = v
 	}
-	buildURL := func() string {
-		if next != "" {
-			return next
-		}
-		return fmt.Sprintf("%s/me/mailfolders/%s/messages?$top=%d&$select=Id,Subject,From,ReceivedDateTime,BodyPreview,IsRead&$orderby=ReceivedDateTime%%20desc",
-			outlookMailAPIBase, folder, top)
-	}
-	if next != "" {
-		// next 是上游返回的完整 URL,校验只允许 outlook.live.com,防 SSRF。
-		u, perr := url.Parse(next)
-		if perr != nil || !strings.EqualFold(u.Host, "outlook.live.com") {
-			http.Error(w, "invalid next link", http.StatusBadRequest)
-			return
-		}
-	}
-	data, err := p.outlookMailFetch(r.Context(), id, buildURL, outlookMailListPrefer)
+	msgs, nextLink, err := p.mailListDispatch(r.Context(), id, folder, top, next)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	writeJSON(w, map[string]any{
 		"folder":    folder,
-		"messages":  summarizeOutlookMail(data),
-		"next_link": asString(data["@odata.nextLink"]),
+		"messages":  msgs,
+		"next_link": nextLink,
 	}, nil)
 }
 
@@ -417,17 +612,12 @@ func (p *proxyServer) handleAPIOutlookMailMessage(w http.ResponseWriter, r *http
 	if r.URL.Query().Get("bodyType") == "text" {
 		bodyType = "text"
 	}
-	buildURL := func() string {
-		return fmt.Sprintf("%s/me/messages/%s?$select=Id,Subject,From,ToRecipients,ReceivedDateTime,Body,IsRead,ConversationId",
-			outlookMailAPIBase, url.QueryEscape(mid))
-	}
-	prefer := fmt.Sprintf(`outlook.body-content-type="%s"`, bodyType)
-	data, err := p.outlookMailFetch(r.Context(), id, buildURL, prefer)
+	msg, err := p.mailMessageDispatch(r.Context(), id, mid, bodyType)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	writeJSON(w, reshapeOutlookMessage(data), nil)
+	writeJSON(w, msg, nil)
 }
 
 // outlookCodePatterns 按优先级从上到下尝试;命中即返回,不再试后面的。
@@ -485,33 +675,18 @@ func (p *proxyServer) handleAPIOutlookMailCode(w http.ResponseWriter, r *http.Re
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// 1) 取收件箱最近几封。只看最新一封时,非验证码邮件插队会导致误判为空。
-	listURL := fmt.Sprintf("%s/me/mailfolders/inbox/messages?$top=%d&$select=Id,Subject,From,ReceivedDateTime,BodyPreview&$orderby=ReceivedDateTime%%20desc", outlookMailAPIBase, top)
-	listData, err := p.outlookMailFetch(r.Context(), id, func() string { return listURL }, outlookMailListPrefer)
+	// 取收件箱最近几封(按协议分流),从新到旧解析验证码。只看最新一封时,非验证码邮件插队会误判为空。
+	candidates, err := p.inboxCandidatesDispatch(r.Context(), id, top)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	msgs := summarizeOutlookMail(listData)
-	if len(msgs) == 0 {
+	if len(candidates) == 0 {
 		writeJSON(w, map[string]any{"ok": false, "email": email, "code": "", "scanned": 0, "message": "收件箱为空"}, nil)
 		return
 	}
-	// 2) 从新到旧逐封取纯文本正文,正文 + 预览 + 主题一起解析。
-	for i, candidate := range msgs {
-		mid := asString(candidate["id"])
-		if mid == "" {
-			continue
-		}
-		getURL := fmt.Sprintf("%s/me/messages/%s?$select=Id,Subject,From,ReceivedDateTime,Body", outlookMailAPIBase, url.QueryEscape(mid))
-		msgData, err := p.outlookMailFetch(r.Context(), id, func() string { return getURL }, `outlook.body-content-type="text"`)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		msg := reshapeOutlookMessage(msgData)
-		text := strings.Join([]string{asString(msg["body"]), asString(candidate["preview"]), asString(msg["subject"])}, "\n")
-		code := extractVerificationCode(text)
+	for i, c := range candidates {
+		code := extractVerificationCode(c.Text)
 		if code == "" {
 			continue
 		}
@@ -519,9 +694,9 @@ func (p *proxyServer) handleAPIOutlookMailCode(w http.ResponseWriter, r *http.Re
 			"ok":       true,
 			"email":    email,
 			"code":     code,
-			"subject":  msg["subject"],
-			"from":     msg["from"],
-			"received": msg["received"],
+			"subject":  c.Subject,
+			"from":     c.From,
+			"received": c.Received,
 			"scanned":  i + 1,
 		}, nil)
 		return
@@ -530,7 +705,7 @@ func (p *proxyServer) handleAPIOutlookMailCode(w http.ResponseWriter, r *http.Re
 		"ok":      false,
 		"email":   email,
 		"code":    "",
-		"scanned": len(msgs),
+		"scanned": len(candidates),
 		"message": "最近邮件未解析到验证码",
 	}, nil)
 }
