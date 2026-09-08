@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"time"
@@ -2680,7 +2681,59 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 const (
 	SettingActiveDirectProvider = "active_direct_provider"
 	SettingAPIKeyDirectEnabled  = "api_key_direct_enabled"
+	SettingLastTraceCleanupDate = "last_trace_cleanup_date"
 )
+
+// CleanupOldTraces 删除指定时间之前的 traces 记录以及已无后续更新的旧会话。
+func (s *Store) CleanupOldTraces(ctx context.Context, before time.Time) (int64, int64, error) {
+	resTraces, err := s.db.ExecContext(ctx, `DELETE FROM traces WHERE started_at < ?`, before)
+	if err != nil {
+		return 0, 0, fmt.Errorf("cleanup traces: %w", err)
+	}
+	tracesAffected, _ := resTraces.RowsAffected()
+
+	resConvs, err := s.db.ExecContext(ctx, `DELETE FROM conversations WHERE updated_at < ?`, before)
+	if err != nil {
+		return tracesAffected, 0, fmt.Errorf("cleanup conversations: %w", err)
+	}
+	convsAffected, _ := resConvs.RowsAffected()
+
+	return tracesAffected, convsAffected, nil
+}
+
+// CheckAndCleanupTracesIfNeeded 检查今天是否已经清理过旧 traces 数据；
+// 若未处理，则执行清理昨天之前（< 昨天 00:00:00）的数据，并将今天日期记录到 app_settings。
+// 返回值 handled 表示本次是否触发了清理。
+func (s *Store) CheckAndCleanupTracesIfNeeded(ctx context.Context) (bool, error) {
+	now := time.Now()
+	todayStr := now.Format("2006-01-02")
+
+	lastDate, err := s.GetSetting(ctx, SettingLastTraceCleanupDate, "")
+	if err != nil {
+		return false, fmt.Errorf("get last cleanup date: %w", err)
+	}
+	if lastDate == todayStr {
+		return false, nil // 今天已经处理过
+	}
+
+	// 昨天零点: 清理昨天之前的数据 (保留昨天与今天)
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	yesterdayStart := todayStart.AddDate(0, 0, -1)
+
+	tracesDeleted, convsDeleted, err := s.CleanupOldTraces(ctx, yesterdayStart)
+	if err != nil {
+		return false, err
+	}
+
+	if err := s.SetSetting(ctx, SettingLastTraceCleanupDate, todayStr); err != nil {
+		return false, fmt.Errorf("update last cleanup date: %w", err)
+	}
+
+	log.Printf("[TraceCleanup] completed cleanup for %s: removed %d traces, %d conversations (before %s)",
+		todayStr, tracesDeleted, convsDeleted, yesterdayStart.Format("2006-01-02 15:04:05"))
+	return true, nil
+}
+
 
 // GetAPIKeyDirectEnabled 返回是否启用 API Key 直连通道。
 // 默认为 true。当设为 false 时，代理跳过 API Key 匹配，按优先级走链式代理/单路由/官方默认上游。

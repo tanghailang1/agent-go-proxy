@@ -405,6 +405,7 @@ func main() {
 		log.Fatalf("init mysql store: %v", err)
 	}
 	defer store.Close()
+	startTraceCleanupScheduler(store)
 	recorder := newAsyncRecorder(store)
 	defer recorder.Close()
 	openaiLogins := newOpenAILoginManager(*bridgeLibrary, store, scopedLocalProxyURL)
@@ -3017,3 +3018,26 @@ func applyGeminiAccountAuth(h http.Header, auth geminiAccountAuth) {
 		h.Set("X-Goog-Authenticated-User-Email", auth.Email)
 	}
 }
+
+// startTraceCleanupScheduler 在后台定时检查并在跨天时自动清理昨天之前的旧 traces
+func startTraceCleanupScheduler(store *Store) {
+	go func() {
+		ctx := context.Background()
+		// 1. 启动时先检查今天是否已处理，若未处理则执行清理
+		if handled, err := store.CheckAndCleanupTracesIfNeeded(ctx); err != nil {
+			log.Printf("[TraceCleanup] startup check error: %v", err)
+		} else if !handled {
+			log.Printf("[TraceCleanup] startup check: already processed today, skip")
+		}
+
+		// 2. 定时器: 每 10 分钟检查一次当前日期，跨天后自动执行当天的清理
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			if _, err := store.CheckAndCleanupTracesIfNeeded(ctx); err != nil {
+				log.Printf("[TraceCleanup] periodic check error: %v", err)
+			}
+		}
+	}()
+}
+
