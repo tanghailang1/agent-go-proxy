@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"fmt"
+	"html"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -295,7 +296,7 @@ func (p *proxyServer) imapMailMessage(ctx context.Context, email, token, mid, bo
 	if err != nil {
 		return nil, fmt.Errorf("解析邮件失败: %w", err)
 	}
-	ctype, content := extractMailBody(msg.Header.Get("Content-Type"), msg.Body, bodyType == "html")
+	ctype, content := extractMailBody(msg.Header.Get("Content-Type"), msg.Header.Get("Content-Transfer-Encoding"), msg.Body, bodyType == "html")
 	addr, name := parseAddress(msg.Header.Get("From"))
 	to := []map[string]any{}
 	for _, a := range parseAddressList(msg.Header.Get("To")) {
@@ -344,7 +345,12 @@ func (p *proxyServer) imapInboxCandidates(ctx context.Context, email, token stri
 		if err != nil {
 			continue
 		}
-		_, text := extractMailBody(msg.Header.Get("Content-Type"), msg.Body, false)
+		ctype, text := extractMailBody(msg.Header.Get("Content-Type"), msg.Header.Get("Content-Transfer-Encoding"), msg.Body, false)
+		// 纯 HTML 邮件(无 text/plain 部分)要先去标签转纯文本再拿去取码,
+		// 否则 <style> 里的十六进制颜色(如 ChatGPT 邮件的 #202123)会被 [0-9]{6} 正则误当验证码。
+		if ctype == "html" {
+			text = htmlToText(text)
+		}
 		addr, _ := parseAddress(msg.Header.Get("From"))
 		subject := decodeMIMEWord(msg.Header.Get("Subject"))
 		out = append(out, mailTextCandidate{
@@ -508,8 +514,11 @@ func parseAddressList(s string) []*mail.Address {
 
 // extractMailBody 从邮件体里挖出正文。wantHTML=true 优先 text/html,否则优先 text/plain。
 // 返回 ("html"|"text", 内容)。递归处理 multipart,按 CTE 解码 base64/quoted-printable。
-func extractMailBody(contentType string, body io.Reader, wantHTML bool) (string, string) {
+// cte 是整封信顶层的 Content-Transfer-Encoding:单份邮件(非 multipart)的正文
+// 只有靠它才能解码,multipart 时顶层一般是 7bit/8bit,decodeCTE 会原样放行。
+func extractMailBody(contentType, cte string, body io.Reader, wantHTML bool) (string, string) {
 	data, _ := io.ReadAll(body)
+	data = decodeCTE(cte, data)
 	plain, html := walkMIME(contentType, data)
 	if wantHTML && html != "" {
 		return "html", html
@@ -578,6 +587,22 @@ func decodeCTE(cte string, data []byte) []byte {
 		}
 	}
 	return data
+}
+
+var (
+	htmlStyleScriptRe = regexp.MustCompile(`(?is)<(style|script|head)[^>]*>.*?</(style|script|head)>`)
+	htmlTagRe         = regexp.MustCompile(`(?s)<[^>]+>`)
+	htmlBlankLineRe   = regexp.MustCompile(`[ \t]*\n[ \t]*(\n[ \t]*)+`)
+)
+
+// htmlToText 把邮件 HTML 粗略转纯文本:先整段删掉 style/script/head(里面的 CSS 十六进制
+// 颜色会污染验证码识别),再删所有标签、还原实体。只求「能拿去取码」,不追求排版。
+func htmlToText(s string) string {
+	s = htmlStyleScriptRe.ReplaceAllString(s, " ")
+	s = htmlTagRe.ReplaceAllString(s, " ")
+	s = html.UnescapeString(s)
+	s = htmlBlankLineRe.ReplaceAllString(s, "\n")
+	return strings.TrimSpace(s)
 }
 
 func stripWhitespace(s string) string {

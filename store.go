@@ -194,6 +194,12 @@ type OpenAIAccount struct {
 	UpdatedAt               time.Time `json:"updated_at"`
 	// Enabled 是页面上的「启用」开关。关掉的账号不参与转发时的账号选择。
 	Enabled bool `json:"enabled"`
+	// InstallationID / UAEnv 是这条账号固定的「假身份指纹」:installation_id(纯 UUID)与
+	// UA 环境段(如 "(Mac OS 15.1; arm64) iTerm.app/3.6.11",不含 codex-tui 版本号)。
+	// 账号新增(登录)时生成、落库后不再变;转发选到该账号时用它替换真值,UA 版本再套请求实际值。
+	// 见 fingerprint.go。列表 API 不返回(内部转发用)。
+	InstallationID string `json:"-"`
+	UAEnv          string `json:"-"`
 	// QuotaExhausted 表示最近一次拉取的额度里已有窗口用满(used_percent>=100)。
 	// 这类账号打过去必然 429,选择时直接剔除(全满时兜底保留,见 accountPlansForRequest)。
 	QuotaExhausted bool `json:"quota_exhausted"`
@@ -600,6 +606,8 @@ func (s *Store) migrate(ctx context.Context) error {
 			status_error TEXT NOT NULL,
 			refresh_error TEXT NULL,
 			status_at DATETIME(6) NULL,
+			installation_id VARCHAR(64) NOT NULL DEFAULT '',
+			ua_env VARCHAR(255) NOT NULL DEFAULT '',
 			created_at DATETIME(6) NOT NULL,
 			updated_at DATETIME(6) NOT NULL,
 			UNIQUE KEY uk_openai_accounts_account_id (account_id),
@@ -829,10 +837,18 @@ func (s *Store) migrate(ctx context.Context) error {
 		{"selected_service_tier", "VARCHAR(64) NOT NULL DEFAULT ''"},
 		// enabled:页面上的「启用」开关。默认 1,老数据自动全部启用。
 		{"enabled", "TINYINT(1) NOT NULL DEFAULT 1"},
+		// 身份指纹:一条账号固定一套(installation_id + UA 环境段),账号新增时生成、落库后不变。
+		{"installation_id", "VARCHAR(64) NOT NULL DEFAULT ''"},
+		{"ua_env", "VARCHAR(255) NOT NULL DEFAULT ''"},
 	} {
 		if err := s.ensureColumn(ctx, "openai_accounts", col[0], col[1]); err != nil {
 			return err
 		}
+	}
+	// 给还没有指纹的存量账号补一套(每条一套随机指纹)。只补 installation_id 为空的行,
+	// 已有指纹的不动,幂等——所以放这里每次启动跑也只会命中新的空行。
+	if err := s.backfillOpenAIFingerprints(ctx); err != nil {
+		return err
 	}
 	// outlook_login_tokens 存明文登录密码(手动新增/编辑账号用,供后续自动登录复用)。
 	// skill 的 upsert 列表不含 password,登录时不会覆盖它。
@@ -1305,15 +1321,20 @@ func (s *Store) UpsertOpenAIAccount(ctx context.Context, account OpenAIAccount) 
 	if !account.TokenExpiresAt.IsZero() {
 		expires = account.TokenExpiresAt
 	}
+	// 身份指纹:新增账号时生成一套并落库(一条账号固定一套)。ON DUPLICATE(同一 ChatGPT
+	// account 重新登录)时用 IF(installation_id='',...) 只在原本为空时补,已有指纹的不覆盖,
+	// 保证同一账号跨重新登录指纹恒定。
 	res, err := s.db.ExecContext(ctx, `INSERT INTO openai_accounts
-		(name, email, account_id, plan_type, auth_json, token_expires_at, refresh_error, codex_commit, status_json, status_error, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, '', ?, 'null', '', ?, ?)
+		(name, email, account_id, plan_type, auth_json, token_expires_at, refresh_error, codex_commit, status_json, status_error, installation_id, ua_env, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, '', ?, 'null', '', ?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE
 			name=IF(VALUES(name)='', name, VALUES(name)), email=VALUES(email),
 			plan_type=VALUES(plan_type), auth_json=VALUES(auth_json),
 			token_expires_at=VALUES(token_expires_at), refresh_error='',
-			codex_commit=VALUES(codex_commit), updated_at=VALUES(updated_at)`,
-		account.Name, account.Email, account.AccountID, account.PlanType, account.AuthJSON, expires, account.CodexCommit, now, now)
+			codex_commit=VALUES(codex_commit), updated_at=VALUES(updated_at),
+			installation_id=IF(installation_id='', VALUES(installation_id), installation_id),
+			ua_env=IF(ua_env='', VALUES(ua_env), ua_env)`,
+		account.Name, account.Email, account.AccountID, account.PlanType, account.AuthJSON, expires, account.CodexCommit, newInstallationID(), newUAEnv(), now, now)
 	if err != nil {
 		return 0, err
 	}
@@ -1332,6 +1353,41 @@ func (s *Store) UpsertOpenAIAccount(ctx context.Context, account OpenAIAccount) 
 			account.AccountID, account.Name, now, now)
 	}
 	return id, err
+}
+
+// backfillOpenAIFingerprints 给还没有身份指纹(installation_id 为空)的存量账号各补一套随机指纹。
+// 每条账号一套独立指纹(installation_id 纯 UUID + UA 环境段),已有指纹的行不动。逐行 UPDATE
+// 是因为每行的随机值不同,无法用一条 SQL 批量灌。幂等:填过的行下次不会再命中。
+func (s *Store) backfillOpenAIFingerprints(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM openai_accounts WHERE installation_id=''`)
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, id := range ids {
+		if _, err := s.db.ExecContext(ctx,
+			`UPDATE openai_accounts SET installation_id=?, ua_env=? WHERE id=? AND installation_id=''`,
+			newInstallationID(), newUAEnv(), id); err != nil {
+			return err
+		}
+	}
+	if len(ids) > 0 {
+		fmt.Printf("openai_accounts: 已为 %d 条无指纹账号生成身份指纹\n", len(ids))
+	}
+	return nil
 }
 
 func (s *Store) ListXAIAccounts(ctx context.Context) ([]XAIAccount, error) {
@@ -2130,7 +2186,7 @@ func (s *Store) FilterOptions(ctx context.Context) (FilterOptions, error) {
 		return opts, err
 	}
 
-	dateRows, err := s.db.QueryContext(ctx, `SELECT DISTINCT DATE_FORMAT(updated_at, '%Y-%m-%d') FROM conversations ORDER BY DATE(updated_at) DESC`)
+	dateRows, err := s.db.QueryContext(ctx, `SELECT DISTINCT DATE_FORMAT(updated_at, '%Y-%m-%d') FROM conversations ORDER BY DATE_FORMAT(updated_at, '%Y-%m-%d') DESC`)
 	if err != nil {
 		return opts, err
 	}
@@ -2621,6 +2677,65 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 	return err
 }
 
+const (
+	SettingActiveDirectProvider = "active_direct_provider"
+	SettingAPIKeyDirectEnabled  = "api_key_direct_enabled"
+)
+
+// GetAPIKeyDirectEnabled 返回是否启用 API Key 直连通道。
+// 默认为 true。当设为 false 时，代理跳过 API Key 匹配，按优先级走链式代理/单路由/官方默认上游。
+func (s *Store) GetAPIKeyDirectEnabled(ctx context.Context) (bool, error) {
+	val, err := s.GetSetting(ctx, SettingAPIKeyDirectEnabled, "true")
+	if err != nil {
+		return true, err
+	}
+	val = strings.ToLower(strings.TrimSpace(val))
+	return val == "true" || val == "1" || val == "on", nil
+}
+
+// SetAPIKeyDirectEnabled 设置是否启用 API Key 直连通道。
+func (s *Store) SetAPIKeyDirectEnabled(ctx context.Context, enabled bool) error {
+	val := "false"
+	if enabled {
+		val = "true"
+	}
+	return s.SetSetting(ctx, SettingAPIKeyDirectEnabled, val)
+}
+
+// GetActiveDirectProvider 返回当前全局生效的直连通道("by_key"|"openai"|"gemini"|"xai")。
+// 默认为 "by_key"(按 API Key 自身配置分流)。
+func (s *Store) GetActiveDirectProvider(ctx context.Context) (string, error) {
+	return s.GetSetting(ctx, SettingActiveDirectProvider, "by_key")
+}
+
+// SetActiveDirectProvider 设置当前全局生效的直连通道。
+func (s *Store) SetActiveDirectProvider(ctx context.Context, provider string) error {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	switch provider {
+	case "openai", "gemini", "xai":
+	default:
+		provider = "by_key"
+	}
+	return s.SetSetting(ctx, SettingActiveDirectProvider, provider)
+}
+
+// FirstEnabledOpenAIModel 查找已启用 OpenAI 账号中配置的第一个非空 selected_model。
+// 用于客户端请求了未知模型、auto、或页面刚刚切了模型但客户端仍发旧模型时的自动回落。
+func (s *Store) FirstEnabledOpenAIModel(ctx context.Context) (string, error) {
+	var model string
+	err := s.db.QueryRowContext(ctx, `SELECT selected_model FROM openai_accounts
+		WHERE enabled=1 AND TRIM(COALESCE(selected_model, '')) != ''
+		ORDER BY id DESC LIMIT 1`).Scan(&model)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(model), nil
+}
+
+
 func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, api_key, provider, enabled, created_at, updated_at
 		FROM api_keys ORDER BY updated_at DESC, id DESC`)
@@ -2692,7 +2807,7 @@ func (s *Store) OpenAIAccountsForModel(ctx context.Context, model string) ([]Ope
 		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, email, account_id, plan_type, auth_json, token_expires_at, refresh_error,
-		selected_model, selected_reasoning_effort, selected_service_tier, status_json
+		selected_model, selected_reasoning_effort, selected_service_tier, installation_id, ua_env, status_json
 		FROM openai_accounts WHERE LOWER(selected_model)=LOWER(?) AND enabled=1 ORDER BY id`, model)
 	if err != nil {
 		return nil, err
@@ -2705,7 +2820,7 @@ func (s *Store) OpenAIAccountsForModel(ctx context.Context, model string) ([]Ope
 		var refreshError sql.NullString
 		var statusRaw string
 		if err := rows.Scan(&account.ID, &account.Name, &account.Email, &account.AccountID, &account.PlanType, &account.AuthJSON, &expiresAt, &refreshError,
-			&account.SelectedModel, &account.SelectedReasoningEffort, &account.SelectedServiceTier, &statusRaw); err != nil {
+			&account.SelectedModel, &account.SelectedReasoningEffort, &account.SelectedServiceTier, &account.InstallationID, &account.UAEnv, &statusRaw); err != nil {
 			return nil, err
 		}
 		account.Enabled = true
@@ -2726,14 +2841,14 @@ func (s *Store) queryOpenAIAccount(ctx context.Context, where string, args ...an
 	var expiresAt sql.NullTime
 	var refreshError sql.NullString
 	query := `SELECT id, name, email, account_id, plan_type, auth_json, token_expires_at, refresh_error,
-		selected_model, selected_reasoning_effort, selected_service_tier
+		selected_model, selected_reasoning_effort, selected_service_tier, installation_id, ua_env
 		FROM openai_accounts ` + where + ` ORDER BY id LIMIT 1`
 	if where == "" {
 		args = nil
 	}
 	err := s.db.QueryRowContext(ctx, query, args...).
 		Scan(&account.ID, &account.Name, &account.Email, &account.AccountID, &account.PlanType, &account.AuthJSON, &expiresAt, &refreshError,
-			&account.SelectedModel, &account.SelectedReasoningEffort, &account.SelectedServiceTier)
+			&account.SelectedModel, &account.SelectedReasoningEffort, &account.SelectedServiceTier, &account.InstallationID, &account.UAEnv)
 	if errors.Is(err, sql.ErrNoRows) {
 		return account, false, nil
 	}

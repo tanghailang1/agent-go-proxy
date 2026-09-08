@@ -106,11 +106,9 @@ Web 页面左侧有侧边栏菜单，八项：
 
 各页共用同一套侧边栏，当前页高亮。侧边栏支持收起/展开，状态保存在浏览器 `localStorage.sidebarCollapsed`。
 
-`路由` / `OPENAI` / `API Key` 三个列表页的每一行都可**整行点击跳转**到该条目的「Token 消耗详情」图表页（和 Dashboard 行点击进详情一致）：点行内的按钮/开关/下拉/`详情`链接等交互控件时不跳转，只有点空白区域才跳。跳转地址为 `/stats/tokens?dim=route|account|api_key&id=&name=`，见「Token 消耗统计与图表」。
+`路由` / `API Key` 两个列表页的每一行都可**整行点击跳转**到该条目的「Token 消耗详情」图表页（跳转地址 `/stats/tokens?dim=route|api_key&id=&name=`）。`OPENAI` 页移除了整行点击跳转防误触，改为**点击邮箱单元格直接跳转到该账号的详情页**（`/openai/accounts/{id}`）。
 
-`API Key` 页是对 `api_keys` 表的增删改查，字段只有名称和 API Key：新增时前端 `crypto.getRandomValues` 自动生成一个 `sk-` 开头的随机 Key（可改），列表里打码显示、编辑时回填完整值。这些 Key 用于「API Key 直连」的命中判定。
-
-`OPENAI` 页除账号摘要/额度/Token 过期外，还有「模型配置」列（模型/推理强度/速度下拉）与「拉取模型」按钮，见「GPT 账号模型配置」；右上角有「刷新全部额度」，见「一键刷新全部额度」。
+`OPENAI` 列表列顺序优化：复选框、**名称**（提前至最前）、**邮箱**（点击进详情）、额度使用、Token 过期、模型配置、**启用**（提前到操作前）、**操作**、**套餐**（移动到操作后）、**标签、ChatGPT Account ID**、**创建时间**（移至最后）。除账号摘要/额度/Token 过期外，还有「模型配置」列（模型/推理强度/速度下拉）与「拉取模型」按钮，见「GPT 账号模型配置」；右上角有「刷新全部额度」，见「一键刷新全部额度」。
 
 路由页是对 `api_routes` 表的增删改查：
 
@@ -188,10 +186,10 @@ OPENAI 页右上角两个批量按钮 = 对每个账号各点一次操作列的�
 
 ### 账号列表
 
-- 列：账号（邮箱 + display_name）、标签、Codex、Grok、**协议**（OWA/IMAP/Graph 彩色徽章，取代旧的「套餐/租户」列）、Access Token 过期、Cookie 数、刷新状态、创建时间、操作。过滤栏也有「协议」下拉。
+- 列顺序调整为：复选框、**账号**（邮箱 + display_name）、Codex、Grok、**协议**（OWA/IMAP/Graph 彩色徽章，取代旧的「套餐/租户」列）、Access Token 过期、刷新状态、**操作**、**标签**、**Cookie 数**、**创建时间**（操作前移，标签、Cookie、创建时间移到最后）。过滤栏也有「协议」下拉。
 - 过期时间按剩余时长着色：已过期红、1 小时内到期黄、其余绿；零值/空显示「未知」。
 - **列表接口不返回任何 token/cookie 明文**（与 OPENAI 页一致），只返回长度和过期时间等元数据。例外是 `credentials` 接口，见下。
-- 整行点击进该账号的邮件页 `/outlook/accounts/{id}`。
+- 移除了整行空白区域点击跳转防误触，改为**点击账号单元格直接跳转到该账号的邮件页**（`/outlook/accounts/{id}`）。
 - 「+ 新增账号」/「修改」只维护邮箱 + 密码两项。**密码明文存 `outlook_login_tokens.password`**，供后续自动登录复用；编辑弹窗回填时 `GET /api/outlook/accounts/{id}/credentials` 会明文返回密码。这是本地工具下的有意例外，和「列表不返回敏感字段」的约定相反。skill 的 upsert 列表不含 `password`，登录不会覆盖它。
 - `GET /api/outlook/valid-emails` 返回「有 access token 且未过期」的邮箱列表，供外部脚本挑可用邮箱。过期判断放在 Go 里用 `time.Now()` 比，不走 MySQL `NOW()`（避开时区坑）。
 - `GET /api/outlook/unregistered-emails` 返回「还没注册 GPT 账号」的邮箱列表（`has_gpt_account=0`），供批量注册流程挑下一个邮箱。判定复用 `ListOutlookAccounts`，所以标记为 0 的行会先关联 `openai_accounts` 复算并回写——刚注册完的邮箱下一次调用立刻消失。同一邮箱可能有多行（唯一键是 `email+client_id+scope`），这里按邮箱去重保留最近更新的一条；带 `?valid=1` 时再叠加「token 未过期」条件。两个接口返回结构一致：`{ok,count,emails}`。
@@ -391,6 +389,29 @@ CDP 侧为此在 `cdp.go` 增加了**页面级会话**：`Target.attachToTarget{
 - `xai` → `xaiAccountPlansForRequest`，用 XAI 页登录的 Grok 账号直连 `cli-chat-proxy.grok.com`，见「XAI / Grok 接入」。
 - `gemini` → `geminiAccountPlansForRequest`，用 GEMINI 页登录的账号直连 Antigravity `daily-cloudcode-pa.googleapis.com`，见「GEMINI / Antigravity 接入」。
 
+### 全局通道接管与动态模型改写（Unified Smart Routing & Model Override）
+
+为解决「每次在代理后台切换模型或平台时，都必须修改 Codex 客户端配置文件并重启客户端」的问题，代理支持**全局直连通道接管与模型自动改写**：
+
+1. **后台全局接管卡片与总开关**（`/api-keys` 页面顶部）：
+   - **直连通道总开关**（`api_key_direct_enabled`，默认开）：
+     - 开关关闭时：彻底停用 API Key 直连模式，带有 Key 的客户端请求直接跳过拦截，按系统优先级进入【链式代理】/【单路由】/【官方默认上游】；下方单选区自动禁用。
+     - 开关开启时：拦截请求并分流到账号池；**每次重新打开时，默认自动重选「按 Key 原样分流 (默认)」**。
+   - 单选设定 `active_direct_provider`（持久化在 `app_settings` 表）：
+     - `默认 (跟随 API Key)`：保持原生行为，按命中 Key 的 `provider` 决定走哪家池子。
+     - `GPT Free 账号池`（`openai`）：无论客户端使用哪条已启用 Key，强制重定向到 GPT Free 账号池。
+     - `Gemini 账号池`（`gemini`）：强制重定向到 Gemini (Antigravity) 账号池。
+     - `Grok 账号池`（`xai`）：强制重定向到 Grok 账号池。
+   - 点击即时生效，由 `GET/POST /api/active-provider` 维护。
+
+2. **客户端一次配置、终身免改**：
+   - 客户端 `config.toml` 配置 `model = "auto"` 与任意一条库里有效的 API Key。
+   - 客户端发送请求时携带 `model: "auto"`（或通用默认模型名）。
+
+3. **动态模型改写（Model Override）**：
+   - 当请求定向到 OpenAI 账号池且请求 model 为 `auto`/`default` 时，代理自动通过 `FirstEnabledOpenAIModel` 获取当前已启用账号所配置的模型（如 `gpt-5.6-terra`），并通过 `prepareCodexBackendBody(..., overrideModel)` 将发往上游的请求体 `"model"` 动态替换为有效模型，避免 400 报错。
+   - 用户在 OPENAI 页面通过「全局模型」下拉切换模型后，代理立即以新模型转发，客户端无需任何改动。
+
 三家共用同一套 failover 循环、账号池（`accountPool`，靠固定偏移量给不同 provider 的账号 id 分段避免撞号：XAI `+1_000_000_000`、Gemini `+2_000_000_000`）和 token 明细记录。下面这段是 `provider=openai` 的细节：
 
 匹配结果与错误码（`localError` 带状态码，避免 CLI 把配置错误当临时故障反复重试）：
@@ -453,15 +474,15 @@ CDP 侧为此在 `cdp.go` 增加了**页面级会话**：`Target.attachToTarget{
 
 - **动态库来源**：`codex-bridge/upstream/grok`（`xai-org/grok-build` submodule）里的 `crates/codegen/xai-grok-auth-bridge`，`cargo build --release --lib` 产出 `libgrok_bridge.dylib`，再 `cp` 一份到 `agent-go-proxy/`。加载路径 `defaultGrokBridgeBin()`：env `GROK_BRIDGE_LIB` → 二进制同目录 → `../codex-bridge/upstream/grok/target/release/`。命令行 `-grok-bridge-lib` 可覆盖。cgo FFI 在 `grok_bridge_dynamic_cgo.go`（非 cgo 时用 `grok_bridge_dynamic_stub.go`）。ABI 前缀独立：`grok_bridge_login_start/wait/cancel/session_free`、`grok_bridge_string_free`、`grok_bridge_token_refresh`、`grok_bridge_last_error`。
 - **登录（OIDC）**：`grokLoginManager`（`grok_login.go`）走 OAuth Authorization Code + PKCE。为避免弹两个授权页（前端 `window.open` 和 Rust `webbrowser::open` 各开一次），bridge 在 `open_browser=false` 时设 `GROK_LOGIN_OPEN_BROWSER=0`，只由前端 `window.open(auth_url)` 打开一次。账号落 `xai_accounts` 表。
-- **XAI 页**（`/xai`，`xai_web.go`）：账号列表（名称/邮箱/XAI User ID/Auth Mode/额度/Token 过期/模型/操作），操作有「额度」「模型」「删除」「可用」开关，右上「刷新全部额度」（`xaiJob` 异步批量）和「拉取全部模型」（`xaiModelsJob` 异步批量，有勾选则只拉勾选）。
+- **XAI 页**（`/xai`，`xai_web.go`）：列表列优化为：复选框、**名称**（提前至最前）、邮箱（点击跳转详情/统计）、Token 过期、模型、**启用、降智**（移动到操作前）、**操作**、**密码**（移动到操作后）、**标签、XAI User ID、Auth Mode**、**创建时间**（移至最后）。移除了整行点击防误触，仅点击邮箱时跳转详情。右上「刷新全部额度」（`xaiJob` 异步批量）和「拉取全部模型」（`xaiModelsJob` 异步批量，有勾选则只拉勾选）。
 - **模型 / 额度接口**（Grok CLI 私有，headers 带 `X-XAI-Token-Auth: xai-grok-cli` / `x-userid` / `x-grok-client-mode: cli`）：
   - 模型 `GET https://cli-chat-proxy.grok.com/v1/models` → `RefreshModels`（实测返回 `grok-4.6`）。
   - 额度 `GET .../v1/billing?format=credits` → `RefreshStatus`，返回 `creditUsagePercent` / `currentPeriod` / `subscriptionTier`。
   - **⚠️ Free 账号坑**：`billing` 更像 paid credits 配置接口，Free 账号可能不返回真实消耗，缺失 `creditUsagePercent` **不要兜底成 0%**（会误导为「还有额度」）。Free 是否耗尽的可靠判断是对话请求返回 HTTP 429 且 body 含 `subscription:free-usage-exhausted`（源码常量在 `xai-grok-shell/src/sampling/error.rs`）。
-- **转发直连**（`xaiAccountPlansForRequest` + `newXAIAccountAuth`/`applyXAIAccountAuth`）：命中 `provider=xai` 的 Key 后，把上游换成 `grokLogins.grokProxyBaseURL()`（默认 `https://cli-chat-proxy.grok.com/v1`），按客户端路径转 `responses` / `chat_completions`（`messages` 暂不支持）。替换鉴权头为 Grok CLI 私有头，剥掉客户端的 `Authorization`/`X-Api-Key`/`Chatgpt-Account-Id`/`x-codex-*`/`openai-*`。请求体 `prepareGrokProxyBody` 做**最小转换**：`model` 换成 Grok 模型（请求已是 `grok*` 保留，否则用账号 `models_json` 第一个，兜底 `grok-4.6`）、删 `client_metadata` / `stream_options`。
+- **转发直连**（`xaiAccountPlansForRequest` + `newXAIAccountAuth`/`applyXAIAccountAuth`）：命中 `provider=xai` 的 Key 后，把上游换成 `grokLogins.grokProxyBaseURL()`（默认 `https://cli-chat-proxy.grok.com/v1`），按客户端路径转 `responses` / `chat_completions`（`messages` 暂不支持）。替换鉴权头为 Grok CLI 私有头，剥掉客户端的 `Authorization`/`X-Api-Key`/`Chatgpt-Account-Id`/`x-codex-*`/`openai-*`。请求体 `prepareGrokProxyBody` 做**最小转换**：`model` 换成 Grok 模型（请求已是 `grok*` 保留，否则用账号 `models_json` 第一个，兜底 `grok-4.6`）、删 `client_metadata` / `stream_options`；过滤 `input` 中 `reasoning` 的 `encrypted_content`，并自动剥掉 `content: null` / `summary: null` 及补充 `reasoning_text` 类型鉴别器（彻底避免 Grok 反序列化报 422 `expected a sequence`）。
   - **⚠️ 注意**：日志里 `request_headers` 记的是客户端原始头（仍会看到 `X-Codex-*`），**不代表**发给 Grok 的上游头没被替换。
-  - **⚠️ 已知阻塞点（422）**：Codex 发的 `tools[].type=custom`（含 `tool_search`）不被 Grok `/v1/responses` 接受，导致 422。当前只做了最小字段剥离，**未做**完整的 Codex Responses ↔ Grok ConversationRequest 协议转换。下一步最小修复是在 `prepareGrokProxyBody` 加 `tools[]` allowlist 过滤先删 custom/tool_search；长期方案是用 Grok 源码编译 bridge 做双向协议转换。详见 `GROK_BRIDGE_INTEGRATION.md` 第 22 节。
-- **注册 Grok**：OUTLOOK 页每行有「注册 Grok」按钮（`grokSignups` / `grok_signup.go`），拉起 `grok-signup-automation` skill 的 `grok_signup.js` 脚本用 Outlook 邮箱自动注册 Grok 账号。
+  - **⚠️ 已知阻塞点（422）**：Codex 发的 `tools[].type=custom`（含 `tool_search`）不被 Grok `/v1/responses` 接受，已在 `filterGrokResponseTools` 将其转为 function 并去除不支持工具。
+- **注册 Grok**：OUTLOOK 页每行有「注册 Grok」按钮（`grokSignups` / `grok_signup.go`），拉起 `grok_signup.js` 脚本用 Outlook 邮箱自动注册 Grok 账号。脚本加载顺序与 bridge 一致：① 环境变量 `GROK_SIGNUP_SCRIPT`；② 当前项目根目录或二进制同目录下的 `grok_signup.js`；③ 历史路径回落；报错时过滤 Node.js 版本号末行以精确提示具体原因。
 
 ## GEMINI / Antigravity 接入
 

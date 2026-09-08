@@ -333,23 +333,32 @@ const outlookHTML = `
     .page{flex:1;min-width:0;padding:22px 28px 56px}.top{display:flex;align-items:center;flex-wrap:wrap;gap:16px}.top h1{font-size:18px;font-weight:600;margin:0;flex:1}button{height:42px;border:1px solid var(--line);border-radius:7px;background:#fff;padding:0 14px;font:inherit;color:var(--text);cursor:pointer;transition:transform .06s ease,box-shadow .12s ease,background .12s ease}
     button:hover:not(:disabled){background:#f3f6fc}button:active:not(:disabled){transform:translateY(1px) scale(.985);box-shadow:inset 0 2px 7px rgba(20,30,50,.16)}button:disabled{opacity:.6;cursor:not-allowed}
     button.busy::before{content:'';display:inline-block;width:11px;height:11px;margin-right:7px;vertical-align:-1px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.panel{margin-top:18px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 3px rgba(20,30,50,.05);overflow-x:auto}
+    table{width:100%;min-width:1380px;border-collapse:collapse}
+    th,td{padding:14px 18px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle;white-space:nowrap}
+    th{font-size:12px;color:#606a7a;font-weight:600;background:#fbfcfe}
+    tbody tr:last-child td{border-bottom:0}
+    tbody tr:hover{background:#fafcff}
     .notice{margin-top:12px;color:var(--muted)}
-    table{width:100%;min-width:1160px;border-collapse:collapse}th,td{padding:15px 18px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle;white-space:nowrap}tbody tr:last-child td{border-bottom:0}th{font-size:12px;color:#606a7a;font-weight:600;background:#fbfcfe}.tag-btn{height:auto;max-width:92px;padding:3px 9px;border-radius:6px;border:1px solid #d8e0eb;background:#f7f9fc;color:#526074;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:none;font-size:13px;font-weight:600}.tag-btn:hover{background:#eef2fa;border-color:#c7d3e4;color:#334155}
-    tbody tr.row-link{cursor:pointer}tbody tr.row-link:hover{background:#fafcff}
-    .email{font-weight:600}.sub{font-size:12px;color:var(--muted)}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#526074}
+    .account-link{display:block;text-decoration:none;color:inherit}
+    .account-link .email{font-weight:600;color:var(--blue)}
+    .account-link:hover .email{text-decoration:underline;color:#1e52b7}
+    .sub{font-size:12px;color:var(--muted)}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#526074}
     .pill{display:inline-block;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:600}.st-ok{color:var(--green);background:#e9f7ef;border:1px solid #bfe6cf}.st-bad{color:var(--red);background:#fdecec;border:1px solid #f2c2c2}.st-none{color:var(--muted);background:#eef1f6;border:1px solid #e0e5ee}
     .gpt-yes{color:var(--green);background:#e9f7ef;border:1px solid #bfe6cf}.gpt-no{color:var(--muted);background:#eef1f6;border:1px solid #e0e5ee}
     .proto-badge{display:inline-block;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:600}.proto-owa{color:#6f7787;background:#eef1f6;border:1px solid #e0e5ee}.proto-imap{color:#8a5a00;background:#fdf3e2;border:1px solid #f0d9ac}.proto-graph{color:#2f6fed;background:#eaf1ff;border:1px solid #c6d8fb}
     .token-ok{color:#137a4d}.token-warn{color:#b06d12;font-weight:600}.token-bad{color:var(--red);font-weight:600}.small{font-size:12px;color:var(--muted)}
-    /* 操作列 4 个按钮排成 2×2 等宽网格,比一字排开窄得多,也不会参差换行 */
-    td.actions{width:206px;min-width:206px}.act-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;width:194px}
-    .act-grid>button{display:inline-flex;align-items:center;justify-content:center;width:100%;height:32px;margin:0;padding:0 8px;font-size:13px;white-space:nowrap}
+    /* 操作列: 按钮自适应横向流动排布, 避免在宽屏下多行堆叠过高 */
+    td.actions{min-width:320px;white-space:normal}
+    .act-grid{display:flex;flex-wrap:wrap;gap:6px;max-width:360px}
+    .act-grid>button{display:inline-flex;align-items:center;justify-content:center;height:30px;margin:0;padding:0 10px;font-size:12px;white-space:nowrap;border-radius:6px;width:auto}
     .login-btn{color:var(--green);border-color:#bfe6cf;background:#f1fbf5}.login-btn:hover:not(:disabled){background:#e6f7ee}
     .refresh-btn{color:var(--blue);border-color:#b9ccf5;background:#f4f8ff}.refresh-btn:hover{background:#e9f1ff}.edit-btn{color:#5a4bc4;border-color:#cfc7f2;background:#f6f4ff}.edit-btn:hover{background:#efeaff}.delete-btn{color:var(--red);border-color:#f0b3b3;background:#fff6f6}.delete-btn:hover{background:#fff1f1}
     .logout-btn{color:#a5650f;border-color:#e6cfa0;background:#fff9ef}.logout-btn:hover{background:#fdf1dc}
     .send-btn{color:#b06d12;border-color:#f0d9ab;background:#fffaf0}.send-btn:hover:not(:disabled){background:#fff4e2}
     .signup-btn{color:#0f8548;border-color:#bfe6cf;background:#f1fbf5}.signup-btn:hover:not(:disabled){background:#e6f7ee}
     .gptlogin-btn{color:#5a4bc4;border-color:#cfc7f2;background:#f6f4ff}.gptlogin-btn:hover:not(:disabled){background:#efeaff}
+    .tag-btn{height:auto;max-width:92px;padding:3px 9px;border-radius:6px;border:1px solid #d8e0eb;background:#f7f9fc;color:#526074;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:none;font-size:13px;font-weight:600}
+    .tag-btn:hover{background:#eef2fa;border-color:#c7d3e4;color:#334155}
     .empty{padding:28px;color:var(--muted);text-align:center}
     .btn-primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}.btn-primary:hover{background:#265fd0}
     .modal-mask{display:none;position:fixed;inset:0;background:rgba(20,28,45,.42);align-items:center;justify-content:center;z-index:50}.modal-mask.show{display:flex}
@@ -429,7 +438,7 @@ const outlookHTML = `
         <button class="filter-clear" id="filter-clear" type="button">清空</button>
       </div>
       <table>
-        <thead><tr><th class="col-sel"><input type="checkbox" id="select-all-page" title="全选/取消本页"></th><th>账号</th><th>标签</th><th>Codex</th><th>Grok</th><th>协议</th><th>Access Token 过期</th><th>Cookie</th><th>刷新状态</th><th>创建时间</th><th>操作</th></tr></thead>
+        <thead><tr><th class="col-sel"><input type="checkbox" id="select-all-page" title="全选/取消本页"></th><th>账号</th><th>Codex</th><th>Grok</th><th>协议</th><th>Access Token 过期</th><th>刷新状态</th><th>操作</th><th>标签</th><th>Cookie</th><th>创建时间</th></tr></thead>
         <tbody id="account-rows"></tbody>
       </table>
       <div class="pager" id="pager"></div>
@@ -580,17 +589,14 @@ async function loadAccounts(){
 }
 function rowHtml(item){
   const sel=selectedIds.has(String(item.id));
-  return '<tr class="row-link" data-href="/outlook/accounts/'+item.id+'">'+
+  return '<tr>'+
     '<td class="col-sel"><input type="checkbox" class="row-check" data-select-id="'+item.id+'"'+(sel?' checked':'')+'></td>'+
-    '<td><div class="email">'+esc(item.email||'-')+'</div>'+(item.display_name?'<div class="sub">'+esc(item.display_name)+'</div>':'')+'</td>'+
-    tagCell(item)+
+    '<td><a class="account-link" href="/outlook/accounts/'+item.id+'" title="点击查看邮件与详情"><div class="email">'+esc(item.email||'-')+'</div>'+(item.display_name?'<div class="sub">'+esc(item.display_name)+'</div>':'')+'</a></td>'+
     '<td>'+((item.has_codex_account||item.has_gpt_account)?'<span class="pill gpt-yes">是</span>':'<span class="pill gpt-no">否</span>')+'</td>'+
     '<td>'+(item.has_grok_account?'<span class="pill gpt-yes">是</span>':'<span class="pill gpt-no">否</span>')+'</td>'+
     '<td>'+protocolBadge(item.protocol)+'</td>'+
     '<td>'+tokenText(item.access_token_expires_at)+'</td>'+
-    '<td class="sub">'+esc(item.cookie_count||0)+'</td>'+
     '<td>'+statusPill(item)+'</td>'+
-    '<td class="sub">'+esc(fmtTime(item.created_at))+'</td>'+
     '<td class="actions"><div class="act-grid">'+
       (needsLogin(item)?'<button class="login-btn" data-login-id="'+item.id+'" type="button"'+(item.has_password?' title="用这行保存的邮箱+密码自动登录"':' disabled title="没有保存密码，请先用「修改」填写密码"')+'>登录</button>':'')+
       '<button class="send-btn" data-send-id="'+item.id+'" data-email="'+esc(item.email||'')+'" type="button"'+(item.access_token_len?' title="用这个邮箱发一封邮件"':' disabled title="没有 access token，先登录或刷新 Token"')+'>发邮件</button>'+
@@ -602,6 +608,9 @@ function rowHtml(item){
       '<button class="edit-btn" data-edit-id="'+item.id+'" type="button" title="修改邮箱/密码">修改</button>'+
       '<button class="delete-btn" data-id="'+item.id+'" type="button">删除</button>'+
     '</div></td>'+
+    tagCell(item)+
+    '<td class="sub">'+esc(item.cookie_count||0)+'</td>'+
+    '<td class="sub">'+esc(fmtTime(item.created_at))+'</td>'+
     '</tr>';
 }
 function renderPage(){
@@ -714,11 +723,6 @@ fetch('/api/outlook/refresh-all',{cache:'no-store'}).then(r=>r.json()).then(st=>
   if(st&&st.running){setRefreshAllLabel('刷新中 '+st.done+'/'+st.total+'…',true);refreshAllTimer=setTimeout(()=>pollRefreshAll(false),2000)}
 }).catch(()=>{});
 document.getElementById('account-rows').addEventListener('click',event=>{const button=event.target.closest('.tag-btn');if(button){event.preventDefault();editTags(button).catch(err=>alert('保存标签失败：'+err.message));}});
-// 整行点击跳转到该账号的邮件页(点到操作按钮时不跳转)。
-document.getElementById('account-rows').addEventListener('click',event=>{
-  if(event.target.closest('button,a,input,select'))return;
-  const row=event.target.closest('tr[data-href]');if(row)location.href=row.dataset.href;
-});
 // 刷新 Token:同步等静默刷新跑完(内部 90s 超时)。**无论成败都重载列表**:
 // 失败时后端已把 last_refresh_status='error'/last_refresh_error 落库了,重载后状态栏
 // 才会变「失败」、needsLogin 才会把「登录」按钮亮出来。只在成功时重载会让失败行一直

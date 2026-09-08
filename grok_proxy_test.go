@@ -109,3 +109,57 @@ func TestGrokRewriteLeavesOtherToolsAlone(t *testing.T) {
 		t.Fatalf("non-custom tool call should pass through unchanged:\n got=%s\nwant=%s", out, block)
 	}
 }
+
+func TestFilterGrokResponseInputStripsNullContentInReasoning(t *testing.T) {
+	raw := []byte(`[
+		{
+			"id": "rs_e43b0de4",
+			"type": "reasoning",
+			"content": null,
+			"summary": [
+				{"type": "summary_text", "text": "let me think"}
+			],
+			"encrypted_content": null
+		},
+		{
+			"type": "message",
+			"role": "user",
+			"content": [{"type": "input_text", "text": "hello"}],
+			"reasoning": null,
+			"encrypted_content": null
+		}
+	]`)
+	out, ok := filterGrokResponseInput(raw)
+	if !ok {
+		t.Fatal("expected filterGrokResponseInput to modify input")
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(out, &items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(items))
+	}
+	// 第一项: reasoning 项的 content: null 和 encrypted_content: null 必须被剥掉, 仅保留 summary
+	reasoningItem := items[0]
+	if _, hasContent := reasoningItem["content"]; hasContent {
+		t.Fatalf("expected content: null to be stripped, got: %v", reasoningItem["content"])
+	}
+	if _, hasEncrypted := reasoningItem["encrypted_content"]; hasEncrypted {
+		t.Fatalf("expected encrypted_content: null to be stripped, got: %v", reasoningItem["encrypted_content"])
+	}
+	summary, ok := reasoningItem["summary"].([]any)
+	if !ok || len(summary) != 1 {
+		t.Fatalf("expected summary to be preserved, got %v", reasoningItem["summary"])
+	}
+
+	// 第二项: message 项的 reasoning: null 和 encrypted_content: null 必须被剥掉
+	messageItem := items[1]
+	if _, hasReasoning := messageItem["reasoning"]; hasReasoning {
+		t.Fatalf("expected reasoning: null to be stripped from message, got: %v", messageItem["reasoning"])
+	}
+	if _, hasEncrypted := messageItem["encrypted_content"]; hasEncrypted {
+		t.Fatalf("expected encrypted_content to be stripped from message, got: %v", messageItem["encrypted_content"])
+	}
+}
+

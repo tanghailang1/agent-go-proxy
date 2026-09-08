@@ -88,10 +88,24 @@ type proxyServer struct {
 	outlookAutoRefresh atomic.Bool
 }
 
-// scopedLocalProxyURL 只用于 OPENAI/XAI/GEMINI/OUTLOOK 菜单的后端请求,以及 API Key 命中
-// OPENAI/XAI/GEMINI 账号后的官方直连对话请求。
-// 其它路由/链式代理/HeroSMS 等保持原来的出站策略;Chrome 启动也不会注入代理。
-const scopedLocalProxyURL = "http://127.0.0.1:7899"
+func defaultScopedProxyURL() string {
+	if v := os.Getenv("SCOPED_PROXY_URL"); v != "" {
+		return v
+	}
+	if v := os.Getenv("LOCAL_PROXY_URL"); v != "" {
+		return v
+	}
+	for _, port := range []string{"7890", "7899"} {
+		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 200*time.Millisecond)
+		if err == nil {
+			conn.Close()
+			return "http://127.0.0.1:" + port
+		}
+	}
+	return "http://127.0.0.1:7890"
+}
+
+var scopedLocalProxyURL = defaultScopedProxyURL()
 
 type scopedProxyContextKey struct{}
 
@@ -137,6 +151,10 @@ type forwardPlan struct {
 	geminiAccountCandidate *GeminiAccount
 	// directJSON:直连时客户端要非流式响应。上游一律流式,拿到 SSE 后聚合成单个 JSON 返回。
 	directJSON bool
+	// codexFingerprint 非空表示走 OPENAI 账号直连时,要用这套假身份指纹(installation_id +
+	// User-Agent)替换转发出去的头/体。指纹取自命中账号记录的固定值(账号新增时生成、落库),
+	// UA 版本号再套上本次请求的真实值,见 fingerprint.go。
+	codexFingerprint *codexFingerprint
 }
 
 func (p forwardPlan) poolModel() string {
@@ -359,7 +377,11 @@ func main() {
 	dsn := flag.String("mysql-dsn", envOrDefault("MYSQL_DSN", "root:123456@tcp(127.0.0.1:3306)/agent_go_proxy?parseTime=true&charset=utf8mb4&loc=Asia%2FShanghai"), "MySQL DSN")
 	bridgeLibrary := flag.String("codex-bridge-lib", defaultBridgeLoginBin(), "path to libcodex_bridge dynamic library")
 	grokBridgeLibrary := flag.String("grok-bridge-lib", defaultGrokBridgeBin(), "path to libgrok_bridge dynamic library")
+	proxyURLFlag := flag.String("proxy", defaultScopedProxyURL(), "scoped outbound proxy URL for Gemini/OpenAI/Outlook")
 	flag.Parse()
+	if *proxyURLFlag != "" {
+		scopedLocalProxyURL = *proxyURLFlag
+	}
 
 	target, err := url.Parse(*targetValue)
 	if err != nil || target.Scheme == "" || target.Host == "" {
@@ -523,6 +545,8 @@ func main() {
 	router.Put("/api/api-keys/{id}", srv.handleAPIKeyUpdate)
 	router.Post("/api/api-keys/{id}/toggle", srv.handleAPIKeyToggle)
 	router.Delete("/api/api-keys/{id}", srv.handleAPIKeyDelete)
+	router.Get("/api/active-provider", srv.handleGetActiveProvider)
+	router.Post("/api/active-provider", srv.handleSetActiveProvider)
 	router.Get("/api/openai/accounts", srv.handleAPIOpenAIAccounts)
 	router.Get("/api/xai/accounts", srv.handleAPIXAIAccounts)
 	router.Post("/api/xai/accounts/{id}/refresh", srv.handleAPIXAIAccountRefresh)
@@ -793,6 +817,19 @@ func (p *proxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if acquiredAccountID == 0 {
 				p.accounts.Acquire(plan.accountCandidate.ID)
 				acquiredAccountID = plan.accountCandidate.ID
+			}
+			// 身份指纹伪装:用命中账号记录里固定的那套假 installation_id + UA 环境段
+			// (账号新增时生成、随账号落库),UA 版本号再套上本次请求的真实值。一条账号=一套
+			// 固定指纹,选到谁就用谁的。头在 doUpstream 里改(作用于 upstreamReq,不污染客户端
+			// 原始请求/日志),体在这里改(client_metadata 里的两处 installation_id)。
+			// 账号还没有指纹(installation_id 为空)时不改写,原样透传。
+			if instID := plan.accountCandidate.InstallationID; instID != "" {
+				fp := codexFingerprint{
+					installationID: instID,
+					userAgent:      buildCodexUserAgent(plan.accountCandidate.UAEnv, r.Header.Get("User-Agent")),
+				}
+				plan.codexFingerprint = &fp
+				plan.forwardBody = rewriteCodexBodyFingerprint(plan.forwardBody, fp.installationID)
 			}
 		}
 		if accountMode && plan.xaiAccountCandidate != nil {
@@ -1304,6 +1341,10 @@ func (p *proxyServer) accountPlansForRequest(ctx context.Context, r *http.Reques
 	if routeStyle != "openai" {
 		return nil, false, nil
 	}
+	// 检查是否关闭了 API Key 直连通道接管
+	if directEnabled, err := p.store.GetAPIKeyDirectEnabled(ctx); err == nil && !directEnabled {
+		return nil, false, nil
+	}
 	key := clientAPIKey(r)
 	if key == "" {
 		return nil, false, nil
@@ -1316,29 +1357,56 @@ func (p *proxyServer) accountPlansForRequest(ctx context.Context, r *http.Reques
 	if !matched {
 		return nil, false, nil
 	}
-	if apiKeyConfig.Provider == "xai" {
+
+	// 方案二：检查是否有全局直连通道接管(active_direct_provider: "openai" | "gemini" | "xai" | "by_key")
+	effectiveProvider := apiKeyConfig.Provider
+	if activeDirect, aerr := p.store.GetActiveDirectProvider(ctx); aerr == nil && activeDirect != "" && activeDirect != "by_key" {
+		effectiveProvider = activeDirect
+	}
+
+	if effectiveProvider == "xai" {
 		return p.xaiAccountPlansForRequest(ctx, r, routeStyle, model, sessionID, reqProtocol, reqBody, apiKeyConfig.ID)
 	}
-	if apiKeyConfig.Provider == "gemini" {
+	if effectiveProvider == "gemini" {
 		return p.geminiAccountPlansForRequest(ctx, r, routeStyle, model, sessionID, reqProtocol, reqBody, apiKeyConfig.ID)
 	}
+
 	model = strings.TrimSpace(model)
-	if model == "" {
-		return nil, false, newLocalError(http.StatusBadRequest, "请求里没有 model 字段，无法匹配 GPT 账号")
+	// 如果客户端传的是 auto/default 或未指定模型，尝试自动寻找当前账号池中已配置的模型
+	isAutoModel := model == "" || strings.EqualFold(model, "auto") || strings.EqualFold(model, "default")
+	var candidates []OpenAIAccount
+	if !isAutoModel {
+		candidates, err = p.store.OpenAIAccountsForModel(ctx, model)
+		if err != nil {
+			log.Printf("load openai accounts for model %q: %v", model, err)
+			return nil, false, newLocalError(http.StatusServiceUnavailable, "查询 GPT 账号失败: %v", err)
+		}
 	}
-	candidates, err := p.store.OpenAIAccountsForModel(ctx, model)
-	if err != nil {
-		log.Printf("load openai accounts for model %q: %v", model, err)
-		return nil, false, newLocalError(http.StatusServiceUnavailable, "查询 GPT 账号失败: %v", err)
-	}
+
+	effectiveModel := model
 	if len(candidates) == 0 {
+		// 自动回落: 获取当前已启用账号配置的第一个模型并改写请求体
+		fallbackModel, ferr := p.store.FirstEnabledOpenAIModel(ctx)
+		if ferr == nil && fallbackModel != "" {
+			candidates, err = p.store.OpenAIAccountsForModel(ctx, fallbackModel)
+			if err != nil {
+				log.Printf("load fallback openai accounts for model %q: %v", fallbackModel, err)
+				return nil, false, newLocalError(http.StatusServiceUnavailable, "查询 GPT 账号失败: %v", err)
+			}
+			if len(candidates) > 0 {
+				effectiveModel = fallbackModel
+			}
+		}
+	}
+
+	if len(candidates) == 0 {
+		if model == "" || isAutoModel {
+			return nil, false, newLocalError(http.StatusBadRequest, "没有已启用的 GPT 账号，请先在 OPENAI 页面启用账号并选择模型")
+		}
 		return nil, false, newLocalError(http.StatusBadRequest,
-			"没有已启用的账号配置了模型 %s，请在 OPENAI 页面为某个账号选择该模型并确认「启用」是「是」", model)
+			"没有已启用的账号配置了模型 %s，且当前账号池没有其它已启用的模型可用，请在 OPENAI 页面为某个账号选择该模型并确认「启用」是「是」", model)
 	}
 	// 剔除已用满(used_percent>=100,QuotaExhausted)的账号——打过去必然 429。
-	// 90% 之类的中间占用不再限制,只有 100% 才不选。额度靠两条更新:定时刷新(可关)+ 请求
-	// 返回 429 时异步补刷,所以刚满的账号很快会被标记为 exhausted、进而在这里被剔除。
-	// 全部都用满时保留原候选兜底,避免月度重置后额度数据还没刷、一个都不敢试导致永久发不出。
 	selectable := make([]OpenAIAccount, 0, len(candidates))
 	for _, account := range candidates {
 		if !account.QuotaExhausted {
@@ -1348,8 +1416,8 @@ func (p *proxyServer) accountPlansForRequest(ctx context.Context, r *http.Reques
 	if len(selectable) == 0 {
 		selectable = candidates
 	}
-	ordered := p.accounts.OrderedAccounts(sessionID, model, selectable)
-	forwardBody := p.prepareCodexBackendBody(reqBody)
+	ordered := p.accounts.OrderedAccounts(sessionID, effectiveModel, selectable)
+	forwardBody := p.prepareCodexBackendBody(reqBody, effectiveModel)
 	directJSON := !clientWantsSSE(reqBody)
 	upstreamURL := buildUpstreamURL(upstreamTarget, r.URL)
 	plans := make([]forwardPlan, 0, len(ordered))
@@ -1359,8 +1427,8 @@ func (p *proxyServer) accountPlansForRequest(ctx context.Context, r *http.Reques
 			upstreamURL:        upstreamURL,
 			upstreamHost:       upstreamTarget.Host,
 			forwardBody:        forwardBody,
-			effectiveModel:     model,
-			accountStickyModel: model,
+			effectiveModel:     effectiveModel,
+			accountStickyModel: effectiveModel,
 			apiKeyID:           apiKeyConfig.ID,
 			accountCandidate:   &account,
 			directJSON:         directJSON,
@@ -1512,6 +1580,9 @@ func (p *proxyServer) doUpstream(r *http.Request, plan forwardPlan) (*http.Respo
 		}
 		if plan.accountAuth != nil {
 			applyAccountAuth(upstreamReq.Header, *plan.accountAuth)
+			if plan.codexFingerprint != nil {
+				applyCodexFingerprintHeaders(upstreamReq.Header, *plan.codexFingerprint)
+			}
 		}
 		if plan.xaiAccountAuth != nil {
 			applyXAIAccountAuth(upstreamReq.Header, *plan.xaiAccountAuth)
@@ -2049,7 +2120,7 @@ var codexBackendUnsupportedParams = []string{"max_output_tokens"}
 //
 // 无论客户端是否要流式,上游都强制 stream=true(后端不支持非流式);客户端若要非流式,
 // 由转发层把 SSE 聚合回 JSON,见 aggregateResponsesSSEToJSON。
-func (p *proxyServer) prepareCodexBackendBody(body []byte) []byte {
+func (p *proxyServer) prepareCodexBackendBody(body []byte, overrideModel string) []byte {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(body, &obj); err != nil {
 		return body
@@ -2057,6 +2128,11 @@ func (p *proxyServer) prepareCodexBackendBody(body []byte) []byte {
 	for key, def := range p.openaiLogins.ResponsesDefaults() {
 		if _, exists := obj[key]; !exists {
 			obj[key] = def
+		}
+	}
+	if strings.TrimSpace(overrideModel) != "" {
+		if b, err := json.Marshal(overrideModel); err == nil {
+			obj["model"] = b
 		}
 	}
 	// 后端硬性要求,强制覆盖(Schema 默认值也是这两个,这里再兜一层保证 Bridge 不可用时也对)。
@@ -2157,13 +2233,45 @@ func filterGrokResponseInput(raw json.RawMessage) (json.RawMessage, bool) {
 		_ = json.Unmarshal(item["type"], &typ)
 		switch typ {
 		case "reasoning":
-			// 只剥掉 encrypted_content:Grok 会把它当自己的 compaction blob 解码,
-			// 第二轮请求直接 400 "Could not decode the compaction blob"。但 summary/content
-			// 是纯文本推理回放,保留下来让 Grok 拿到上一轮的推理上下文;剥完为空则丢弃。
+			// 1. 剥掉 encrypted_content:Grok 会把它当自己的 compaction blob 解码,
+			// 第二轮请求直接 400 "Could not decode the compaction blob"。
 			if _, ok := item["encrypted_content"]; ok {
 				delete(item, "encrypted_content")
 				changed = true
 			}
+			// 2. 剥掉 content: null 或空数组。Grok 的 Rust 反序列化器定义 content 为 sequence,
+			// 收到 null 时会直接报 422: "invalid reasoning item: content: invalid type: null, expected a sequence"。
+			if rawContent, ok := item["content"]; ok {
+				var contentArr []map[string]json.RawMessage
+				if err := json.Unmarshal(rawContent, &contentArr); err != nil || len(contentArr) == 0 {
+					delete(item, "content")
+					changed = true
+				} else {
+					// 若有有效 content,补全缺少 type 鉴别器的项为 reasoning_text
+					contentChanged := false
+					for _, c := range contentArr {
+						if _, hasType := c["type"]; !hasType {
+							c["type"] = json.RawMessage(`"reasoning_text"`)
+							contentChanged = true
+						}
+					}
+					if contentChanged {
+						if b, err := json.Marshal(contentArr); err == nil {
+							item["content"] = b
+							changed = true
+						}
+					}
+				}
+			}
+			// 3. 剥掉 summary: null 或空数组
+			if rawSummary, ok := item["summary"]; ok {
+				var summaryArr []json.RawMessage
+				if err := json.Unmarshal(rawSummary, &summaryArr); err != nil || len(summaryArr) == 0 {
+					delete(item, "summary")
+					changed = true
+				}
+			}
+			// 4. 若 summary 和 content 均已无内容,直接丢弃该 reasoning item
 			if reasoningItemEmpty(item) {
 				changed = true
 				continue
@@ -2183,6 +2291,10 @@ func filterGrokResponseInput(raw json.RawMessage) (json.RawMessage, bool) {
 		}
 		if _, ok := item["encrypted_content"]; ok {
 			delete(item, "encrypted_content")
+			changed = true
+		}
+		if string(item["reasoning"]) == "null" {
+			delete(item, "reasoning")
 			changed = true
 		}
 		filtered = append(filtered, item)

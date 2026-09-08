@@ -92,6 +92,45 @@ func (p *proxyServer) handleAPIKeyDelete(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, map[string]any{"ok": true}, nil)
 }
 
+func (p *proxyServer) handleGetActiveProvider(w http.ResponseWriter, r *http.Request) {
+	enabled, err := p.store.GetAPIKeyDirectEnabled(r.Context())
+	if err != nil {
+		enabled = true
+	}
+	provider, err := p.store.GetActiveDirectProvider(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "enabled": enabled, "provider": provider}, nil)
+}
+
+func (p *proxyServer) handleSetActiveProvider(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Enabled  *bool  `json:"enabled"`
+		Provider string `json:"provider"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if input.Enabled != nil {
+		if err := p.store.SetAPIKeyDirectEnabled(r.Context(), *input.Enabled); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	if input.Provider != "" {
+		if err := p.store.SetActiveDirectProvider(r.Context(), input.Provider); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	enabled, _ := p.store.GetAPIKeyDirectEnabled(r.Context())
+	provider, _ := p.store.GetActiveDirectProvider(r.Context())
+	writeJSON(w, map[string]any{"ok": true, "enabled": enabled, "provider": provider}, nil)
+}
+
 const apiKeysHTML = `
 {{define "apikeys"}}
 <!doctype html>
@@ -144,6 +183,20 @@ const apiKeysHTML = `
     .switch .slider::before{content:"";position:absolute;height:18px;width:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:transform .16s ease;box-shadow:0 1px 2px rgba(20,30,50,.25)}
     .switch input:checked + .slider{background:var(--green)}
     .switch input:checked + .slider::before{transform:translateX(18px)}
+    .channel-card{margin-top:16px;padding:16px 20px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 3px rgba(20,30,50,.04)}
+    .channel-head{display:flex;align-items:center;justify-content:space-between;gap:16px}
+    .channel-title-box{flex:1}
+    .channel-title{font-size:14px;font-weight:700;color:var(--text);display:flex;align-items:center;gap:8px}
+    .channel-subtitle{font-size:12px;color:var(--muted);margin-top:3px}
+    .channel-badge{font-size:11px;font-weight:600;padding:2px 8px;border-radius:10px;background:#eef7ed;color:var(--green);transition:all .15s ease}
+    .channel-body{margin-top:14px;padding-top:14px;border-top:1px dashed var(--line);transition:opacity .15s ease}
+    .channel-body.disabled{opacity:.42;pointer-events:none;filter:grayscale(.6)}
+    .channel-options{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+    .channel-opt{display:inline-flex;align-items:center;gap:6px;cursor:pointer;padding:6px 14px;border:1px solid var(--line);border-radius:7px;background:#fbfcfe;font-weight:500;font-size:13px;transition:all .15s ease}
+    .channel-opt:hover{border-color:#b8c7dc;background:#f3f6fb}
+    .channel-opt input{margin:0;cursor:pointer}
+    .channel-opt.active{background:#eaf1ff;border-color:var(--blue);color:var(--blue);font-weight:600}
+    .channel-desc{margin-top:10px;font-size:12px;color:var(--muted);line-height:1.45}
   </style>
 </head>
 <body>
@@ -164,6 +217,30 @@ const apiKeysHTML = `
   </aside>
   <main class="page">
     <div class="top"><h1>API Key · 密钥配置</h1><button class="btn-primary" id="add-btn">+ 添加配置</button></div>
+    <div class="channel-card">
+      <div class="channel-head">
+        <div class="channel-title-box">
+          <div class="channel-title">
+            <span>API Key 直连通道总开关</span>
+            <span id="channel-badge" class="channel-badge">已开启直连</span>
+          </div>
+          <div class="channel-subtitle">开启后拦截客户端带有 Key 的请求走内部账号池；关闭时不走 Key 拦截，请求按优先级直接走【链式代理】/【路由】/【官方默认上游】。</div>
+        </div>
+        <div>
+          <label class="switch" title="开启/关闭 API Key 直连模式"><input type="checkbox" id="direct-enabled-toggle" checked><span class="slider"></span></label>
+        </div>
+      </div>
+      <div class="channel-body" id="channel-body">
+        <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:8px">全局通道接管（客户端固定一套 Key 与 Model，在此随时点选生效）：</div>
+        <div class="channel-options" id="channel-options">
+          <label class="channel-opt"><input type="radio" name="direct-channel" value="by_key"><span>按 Key 原样分流（默认）</span></label>
+          <label class="channel-opt"><input type="radio" name="direct-channel" value="openai"><span>统一走 GPT Free 账号池</span></label>
+          <label class="channel-opt"><input type="radio" name="direct-channel" value="gemini"><span>统一走 Gemini 账号池</span></label>
+          <label class="channel-opt"><input type="radio" name="direct-channel" value="xai"><span>统一走 XAI / Grok 账号池</span></label>
+        </div>
+        <div class="channel-desc">💡 说明：开启状态下，无论客户端配置哪个已启用的 Key，只要选择对应通道即可动态改写路由并匹配有效模型，无需修改 <code>~/.codex/config.toml</code>。</div>
+      </div>
+    </div>
     <section class="table">
       <table>
         <thead><tr><th>名称</th><th>API Key</th><th style="width:120px">代理类型</th><th style="width:90px">启用</th><th style="width:150px">操作</th></tr></thead>
@@ -296,6 +373,85 @@ async function toggleKey(id, checkbox){
   if (k && data) k.enabled = !!data.enabled;
 }
 
+async function loadActiveProvider(){
+  try {
+    const rsp = await fetch('/api/active-provider', {cache:'no-store'});
+    if (!rsp.ok) return;
+    const data = await rsp.json();
+    const enabled = data.enabled !== false;
+    const cur = data.provider || 'by_key';
+
+    const toggle = document.getElementById('direct-enabled-toggle');
+    const badge = document.getElementById('channel-badge');
+    const body = document.getElementById('channel-body');
+    if (toggle) toggle.checked = enabled;
+    if (badge) {
+      badge.textContent = enabled ? '已开启直连' : '已关闭（走路由配置）';
+      badge.style.background = enabled ? '#eef7ed' : '#f0f3f6';
+      badge.style.color = enabled ? 'var(--green)' : 'var(--muted)';
+    }
+    if (body) body.classList.toggle('disabled', !enabled);
+
+    const radios = document.querySelectorAll('input[name="direct-channel"]');
+    radios.forEach(r => {
+      r.checked = (r.value === cur);
+      r.closest('.channel-opt')?.classList.toggle('active', r.checked);
+    });
+  } catch(e){}
+}
+
+async function updateDirectSettings(payload){
+  try {
+    const rsp = await fetch('/api/active-provider', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload)
+    });
+    if (!rsp.ok) {
+      alert('设置更新失败：' + await rsp.text());
+      return false;
+    }
+    return true;
+  } catch(e){
+    alert('网络异常：' + e);
+    return false;
+  }
+}
+
+document.getElementById('direct-enabled-toggle')?.addEventListener('change', async e => {
+  const enabled = e.target.checked;
+  const badge = document.getElementById('channel-badge');
+  const body = document.getElementById('channel-body');
+  if (badge) {
+    badge.textContent = enabled ? '已开启直连' : '已关闭（走路由配置）';
+    badge.style.background = enabled ? '#eef7ed' : '#f0f3f6';
+    badge.style.color = enabled ? 'var(--green)' : 'var(--muted)';
+  }
+  if (body) body.classList.toggle('disabled', !enabled);
+
+  if (enabled) {
+    // 开启时，默认选择下方 ○ 按 Key 原样分流 (默认)
+    const radios = document.querySelectorAll('input[name="direct-channel"]');
+    radios.forEach(r => {
+      const isByKey = (r.value === 'by_key');
+      r.checked = isByKey;
+      r.closest('.channel-opt')?.classList.toggle('active', isByKey);
+    });
+    await updateDirectSettings({enabled: true, provider: 'by_key'});
+  } else {
+    // 关闭时：直接关闭，请求跳过 API Key 拦截走路由
+    await updateDirectSettings({enabled: false});
+  }
+});
+
+document.getElementById('channel-options')?.addEventListener('change', async e => {
+  const r = e.target.closest('input[name="direct-channel"]');
+  if (!r) return;
+  document.querySelectorAll('.channel-opt').forEach(el => el.classList.remove('active'));
+  r.closest('.channel-opt')?.classList.add('active');
+  await updateDirectSettings({provider: r.value});
+});
+
 document.getElementById('add-btn').addEventListener('click', () => openModal(null));
 document.getElementById('cancel-btn').addEventListener('click', closeModal);
 document.getElementById('save-btn').addEventListener('click', () => saveKey().catch(err => errBox.textContent = String(err)));
@@ -314,6 +470,7 @@ document.getElementById('key-rows').addEventListener('click', e => {
   if (row) location.href = row.dataset.href;
 });
 loadKeys().catch(() => {});
+loadActiveProvider().catch(() => {});
 </script>
 </body>
 </html>

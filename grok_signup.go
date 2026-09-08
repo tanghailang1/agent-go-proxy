@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -16,8 +17,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 )
-
-const grokSignupScript = "/Users/chenxy/codex_home/test/skills/grok-signup-automation/scripts/grok_signup.js"
 
 type grokSignupStatus struct {
 	ID          string    `json:"id"`
@@ -154,8 +153,36 @@ func (m *grokSignupManager) Close() {
 	}
 }
 
+func defaultGrokSignupScript() string {
+	if val := strings.TrimSpace(os.Getenv("GROK_SIGNUP_SCRIPT")); val != "" {
+		return val
+	}
+	// 优先使用当前工程目录或二进制同目录下的 grok_signup.js，找不到时再尝试原历史路径
+	candidates := []string{
+		"grok_signup.js",
+		filepath.Join(filepath.Dir(os.Args[0]), "grok_signup.js"),
+		"/Users/chenxy/codex_home/test/skills/grok-signup-automation/scripts/grok_signup.js",
+	}
+	for _, candidate := range candidates {
+		if abs, err := filepath.Abs(candidate); err == nil {
+			if info, statErr := os.Stat(abs); statErr == nil && !info.IsDir() {
+				return abs
+			}
+		}
+	}
+	return "grok_signup.js"
+}
+
 func (m *grokSignupManager) run(ctx context.Context, id, email string) {
-	abs, _ := filepath.Abs(grokSignupScript)
+	scriptPath := defaultGrokSignupScript()
+	abs, err := filepath.Abs(scriptPath)
+	if err != nil {
+		abs = scriptPath
+	}
+	if info, statErr := os.Stat(abs); statErr != nil || info.IsDir() {
+		m.set(id, "failed", "", "未找到 Grok 注册脚本: "+abs, "", "")
+		return
+	}
 	cmd := exec.CommandContext(ctx, "node", abs, "--email", email, "--headless", "false", "--timeout-ms", "180000", "--proxy-server", scopedLocalProxyURL)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -170,7 +197,7 @@ func (m *grokSignupManager) run(ctx context.Context, id, email string) {
 		return
 	}
 	go m.tailProgress(ctx, id, email, &out)
-	err := cmd.Wait()
+	err = cmd.Wait()
 	text := out.String()
 	if m.completeSignupFromText(id, email, text) {
 		return
@@ -179,13 +206,7 @@ func (m *grokSignupManager) run(ctx context.Context, id, email string) {
 		m.set(id, "cancelled", "已取消", "", "", "")
 		return
 	}
-	msg := strings.TrimSpace(lastNonEmptyLine(text))
-	if msg == "" && err != nil {
-		msg = err.Error()
-	}
-	if msg == "" {
-		msg = "Grok 注册脚本失败"
-	}
+	msg := strings.TrimSpace(extractGrokSignupError(text, err))
 	m.set(id, "failed", "", msg, "", parseGrokSignupPasswordFromLog(text))
 }
 
@@ -331,6 +352,41 @@ func lastNonEmptyLine(s string) string {
 		out = out[len(out)-500:]
 	}
 	return out
+}
+
+func extractGrokSignupError(text string, fallbackErr error) string {
+	scanner := bufio.NewScanner(strings.NewReader(text))
+	var lines []string
+	for scanner.Scan() {
+		if t := strings.TrimSpace(scanner.Text()); t != "" {
+			lines = append(lines, t)
+		}
+	}
+	// 1. 优先提取显式以 Error: 开头的报错行
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := lines[i]
+		if strings.HasPrefix(l, "Error:") || strings.Contains(l, "Error: ") {
+			if len(l) > 500 {
+				l = l[len(l)-500:]
+			}
+			return l
+		}
+	}
+	// 2. 倒序排除 Node.js 版本号和堆栈追踪行
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := lines[i]
+		if strings.HasPrefix(l, "Node.js v") || strings.HasPrefix(l, "at ") {
+			continue
+		}
+		if len(l) > 500 {
+			l = l[len(l)-500:]
+		}
+		return l
+	}
+	if fallbackErr != nil && fallbackErr.Error() != "" {
+		return fallbackErr.Error()
+	}
+	return "Grok 注册脚本失败"
 }
 
 func (m *grokSignupManager) handleStart(w http.ResponseWriter, r *http.Request) {

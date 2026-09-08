@@ -400,7 +400,9 @@ const openAIHTML = `
     .sidebar{width:208px;flex-shrink:0;background:#fff;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;align-self:flex-start;height:100vh;transition:width .16s ease,padding .16s ease}.sidebar .brand-row{display:flex;align-items:center;gap:8px;padding:6px 2px 18px 10px}.sidebar .brand{font-size:13px;font-weight:700;color:var(--muted);letter-spacing:.06em;flex:1;white-space:nowrap;overflow:hidden}.sidebar-toggle{width:30px;height:30px;padding:0;border-radius:7px;border:1px solid var(--line);background:#fff;color:#667284;font-weight:800}.app.sidebar-collapsed .sidebar{width:58px;padding-left:10px;padding-right:10px}.app.sidebar-collapsed .brand{display:none}.app.sidebar-collapsed .nav-item{padding:10px 0;text-align:center;font-size:0}.app.sidebar-collapsed .nav-item::first-letter{font-size:15px}.app.sidebar-collapsed .sidebar-toggle{transform:rotate(180deg)}
     .nav-item{display:block;padding:10px 12px;border-radius:8px;color:var(--text);font-weight:500;margin-bottom:4px;text-decoration:none}.nav-item:hover{background:#eef2fa}.nav-item.active{background:#eaf1ff;color:var(--blue);font-weight:600}
     .page{flex:1;min-width:0;padding:22px 28px 56px}.top{display:flex;align-items:center;flex-wrap:wrap;gap:16px}.top h1{font-size:18px;font-weight:600;margin:0;flex:1}button,input{height:42px;border:1px solid var(--line);border-radius:7px;background:#fff;padding:0 14px;font:inherit;color:var(--text)}button{cursor:pointer;transition:transform .06s ease,box-shadow .12s ease,background .12s ease}button:active:not(:disabled){transform:translateY(1px) scale(.985);box-shadow:inset 0 2px 7px rgba(20,30,50,.16)}button:disabled{opacity:.6;cursor:not-allowed}button.busy::before{content:'';display:inline-block;width:11px;height:11px;margin-right:7px;vertical-align:-1px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.btn-primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}.btn-primary:hover{background:#265fd0}.panel{margin-top:18px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 3px rgba(20,30,50,.05);overflow-x:auto}
-    tbody tr.row-link{cursor:pointer}tbody tr.row-link:hover{background:#fafcff}
+    tbody tr:hover{background:#fafcff}
+    .email-link{color:var(--blue);text-decoration:none;font-weight:600}
+    .email-link:hover{text-decoration:underline;color:#1e52b7}
     .login-box{display:none;padding:18px 22px;border-bottom:1px solid var(--line);background:#f8fbff}.login-box.show{display:block}.login-title{font-weight:600}.login-url{display:block;margin-top:8px;color:var(--blue);word-break:break-all}.small{font-size:12px;color:var(--muted)}table{width:100%;min-width:1260px;border-collapse:collapse}th,td{padding:16px 18px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle;white-space:nowrap}tbody tr:last-child td{border-bottom:0}th{font-size:12px;color:#606a7a;font-weight:600;background:#fbfcfe}.pill{display:inline-block;border-radius:6px;padding:3px 9px;font-size:13px;font-weight:600}.plan{color:var(--purple);background:#f4f1ff;border:1px solid #ddd4ff}.account-id{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#526074;line-height:1.7}.delete-btn{height:32px;color:var(--red);border-color:#f0b3b3;background:#fff6f6}.refresh-btn{height:32px;margin-right:6px}.usage{font-size:12px;line-height:1.5;color:#526074}.tag-btn{height:auto;max-width:92px;padding:3px 9px;border-radius:6px;border:1px solid #d8e0eb;background:#f7f9fc;color:#526074;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:none;font-size:13px;font-weight:600}.tag-btn:hover{background:#eef2fa;border-color:#c7d3e4;color:#334155}.empty{padding:28px;color:var(--muted);text-align:center}.notice{margin-top:12px;color:var(--muted)}
     /* 操作列:4 个按钮排成 2×2 等宽网格,比一字排开窄得多,也不会参差换行 */
     td.actions{white-space:nowrap;width:140px;min-width:140px}
@@ -426,7 +428,7 @@ const openAIHTML = `
     /* 启用开关,与路由/链式代理页同款 */
     .switch{display:inline-flex;align-items:center;justify-content:center;min-width:52px;height:30px;padding:0 14px;border-radius:16px;border:1px solid var(--line);background:#fff;color:var(--muted);font-weight:700;font-size:12px;cursor:pointer}
     .switch:hover{border-color:#b8c7dc}.switch.on{background:var(--green);border-color:var(--green);color:#fff}.switch.on:hover{background:#0f8548}
-    tbody tr.off td{opacity:.55}tbody tr.off td:last-child,tbody tr.off td.switch-cell{opacity:1}
+    tbody tr.off td{opacity:.55}tbody tr.off td.actions,tbody tr.off td.switch-cell{opacity:1}
     .mini-quota{min-width:200px}.mini-line{font-size:12px;font-weight:600;white-space:nowrap}.mini-label{display:inline-block;color:#4b5563;font-weight:600;font-size:11px;padding:1px 8px;margin-right:6px;border-radius:999px;background:#eef1f6}.mini-progress{height:7px;border-radius:5px;background:#e8edf5;overflow:hidden;margin:8px 0 0;max-width:200px}.mini-progress:last-child{margin-bottom:0}.mini-progress span{display:block;height:100%;background:var(--blue)}.mini-reset{font-size:11px;color:var(--muted);margin-top:4px}.mini-line+.mini-progress+.mini-reset+.mini-line{margin-top:10px}.detail-btn{display:inline-flex;height:32px;align-items:center;padding:0 12px;margin-right:6px;border:1px solid var(--line);border-radius:7px;color:var(--text);text-decoration:none;background:#fff}
     /* 过滤栏 / 分页 / 勾选 / 批量删除 / 全局模型切换,与 OUTLOOK 页对齐 */
     .filter-bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--line)}
@@ -467,7 +469,7 @@ const openAIHTML = `
     </nav>
   </aside>
   <main class="page">
-    <div class="top"><h1>OPENAI · GPT 账号<span class="count-badge" id="account-count"></span></h1><span class="master-toggle" title="每 5 分钟自动刷新一次全部账号额度；关掉后只在请求返回 429 时才补刷">定时刷额度<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><span class="master-toggle">全部启用<button class="switch" id="toggle-all" type="button" disabled>-</button></span><button class="btn-primary" id="login-btn" type="button">+ 登录 GPT 账号</button><button id="refresh-all-btn" type="button" title="逐个刷新所有账号的额度(后台异步执行)">刷新全部额度</button><button id="models-all-btn" type="button" title="逐个拉取所有账号的可用模型目录(后台异步执行)">拉取全部模型</button><span class="global-model" title="把下面所有【已启用】账号的模型统一切换成所选模型;账号目录里没有该模型的会自动跳过"><label for="global-model">全局模型</label><select id="global-model"><option value="">切换…</option></select></span><button class="batch-delete-btn" id="batch-delete-btn" type="button" title="删除下方勾选的 GPT 账号" disabled>批量删除</button></div>
+    <div class="top"><h1>OPENAI · GPT 账号<span class="count-badge" id="account-count"></span></h1><span class="master-toggle" title="每 5 分钟自动刷新一次全部账号额度；关掉后只在请求返回 429 时才补刷">定时刷额度<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><span class="master-toggle">全部启用<button class="switch" id="toggle-all" type="button" disabled>-</button></span><button class="btn-primary" id="login-btn" type="button">+ 登录 GPT 账号</button><button id="refresh-all-btn" type="button" title="逐个刷新所有账号的额度(后台异步执行)">刷新全部额度</button><button id="models-all-btn" type="button" title="逐个拉取所有账号的可用模型目录(后台异步执行)">拉取全部模型</button><span class="global-model" title="把下面所有账号(不分启用与否)的模型统一切换成所选模型;账号目录里没有该模型的会自动跳过"><label for="global-model">全局模型</label><select id="global-model"><option value="">切换…</option></select></span><button id="batch-tag-btn" type="button" title="给下方勾选的 GPT 账号统一打标签" disabled>批量标签</button><button class="batch-delete-btn" id="batch-delete-btn" type="button" title="删除下方勾选的 GPT 账号" disabled>批量删除</button></div>
     <div class="notice">登录由 Codex Bridge 发起。鉴权信息直接保存到 MySQL，页面和列表 API 不返回 token。右上角「刷新全部额度」「拉取全部模型」等于对每个账号各点一次「额度」「模型」，后台异步执行、互不影响，页面可继续操作。</div>
     <section class="panel">
       <div class="login-box" id="login-box">
@@ -483,7 +485,7 @@ const openAIHTML = `
         <button class="filter-clear" id="filter-clear" type="button">清空</button>
       </div>
       <table>
-        <thead><tr><th class="col-sel"><input type="checkbox" id="select-all-page" title="全选/取消本页"></th><th>名称</th><th>邮箱</th><th>标签</th><th>ChatGPT Account ID</th><th>套餐</th><th>额度使用</th><th>Token 过期</th><th>模型配置</th><th>创建时间</th><th>启用</th><th>操作</th></tr></thead>
+        <thead><tr><th class="col-sel"><input type="checkbox" id="select-all-page" title="全选/取消本页"></th><th>名称</th><th>邮箱</th><th>额度使用</th><th>Token 过期</th><th>模型配置</th><th>启用</th><th>操作</th><th>套餐</th><th>标签</th><th>ChatGPT Account ID</th><th>创建时间</th></tr></thead>
         <tbody id="account-rows"></tbody>
       </table>
       <div class="pager" id="pager"></div>
@@ -531,17 +533,22 @@ function updateBatchButtons(){
   const n=selectedInOrder().length;
   const del=document.getElementById('batch-delete-btn');
   if(del){del.textContent='批量删除'+(n?'（'+n+'）':'');del.disabled=batchRunning||!n}
+  const tag=document.getElementById('batch-tag-btn');
+  if(tag){tag.textContent='批量标签'+(n?'（'+n+'）':'');tag.disabled=batchRunning||!n}
 }
 function rowHtml(item){
   const sel=selectedIds.has(String(item.id));
-  return '<tr class="row-link'+(item.enabled===false?' off':'')+'" data-href="/stats/tokens?dim=account&id='+item.id+'&name='+encodeURIComponent(item.name||'')+'">'+
+  return '<tr'+(item.enabled===false?' class="off"':'')+'>'+
     '<td class="col-sel"><input type="checkbox" class="row-check" data-select-id="'+item.id+'"'+(sel?' checked':'')+'></td>'+
-    '<td>'+esc(item.name||'-')+'</td><td>'+esc(item.email||'-')+'</td>'+tagCell(item)+
-    '<td><span class="account-id" title="'+esc(item.account_id)+'">'+esc(short(item.account_id))+'</span></td>'+
-    '<td><span class="pill plan">'+esc(item.plan_type||'unknown')+'</span></td>'+
+    '<td>'+esc(item.name||'-')+'</td>'+
+    '<td><a class="email-link" href="/openai/accounts/'+item.id+'" title="点击查看账号详情">'+esc(item.email||'-')+'</a></td>'+
     '<td class="usage">'+usageText(item)+'</td><td>'+tokenText(item)+'</td>'+settingsCells(item)+
-    '<td class="small">'+esc(fmtTime(item.created_at))+'</td>'+enabledCell(item)+
+    enabledCell(item)+
     '<td class="actions"><div class="act-grid"><a class="detail-btn" href="/openai/accounts/'+item.id+'">详情</a><button class="refresh-btn" data-refresh-id="'+item.id+'" type="button" title="刷新额度与 Token">额度</button><button class="models-btn" data-models-id="'+item.id+'" type="button" title="重新拉取可用模型">模型</button><button class="delete-btn" data-id="'+item.id+'" type="button">删除</button></div></td>'+
+    '<td><span class="pill plan">'+esc(item.plan_type||'unknown')+'</span></td>'+
+    tagCell(item)+
+    '<td><span class="account-id" title="'+esc(item.account_id)+'">'+esc(short(item.account_id))+'</span></td>'+
+    '<td class="small">'+esc(fmtTime(item.created_at))+'</td>'+
     '</tr>';
 }
 async function loadAccounts(){
@@ -821,8 +828,6 @@ document.getElementById('account-rows').addEventListener('click',async event=>{
   loadAccounts();
 });
 document.getElementById('account-rows').addEventListener('click',event=>{const button=event.target.closest('.tag-btn');if(button){event.preventDefault();editTags(button).catch(err=>alert('保存标签失败：'+err.message));}});
-// 整行点击跳转到该账号的 token 消耗统计页(点到按钮/链接/下拉等交互控件时不跳转)。
-document.getElementById('account-rows').addEventListener('click',event=>{if(event.target.closest('a,button,input,select'))return;const row=event.target.closest('tr[data-href]');if(row)location.href=row.dataset.href});
 // 顶部总开关:全开→全关要确认(会让所有请求都失败),其余方向直接全开。
 document.getElementById('toggle-all').addEventListener('click',async()=>{
   const button=document.getElementById('toggle-all');
@@ -974,15 +979,34 @@ document.getElementById('batch-delete-btn').addEventListener('click',async()=>{
   if(fails.length)msg+='\n失败 '+fails.length+' 个：\n'+fails.join('\n');
   if(msg)alert(msg.trim());
 });
-// ===== 全局模型切换:把所有【已启用】且拥有该模型的账号统一切成所选模型 =====
+// ===== 批量标签:给勾选账号统一打标签(覆盖原标签;留空=清空标签) =====
+document.getElementById('batch-tag-btn').addEventListener('click',async()=>{
+  if(batchRunning)return;
+  const ids=selectedInOrder();if(!ids.length)return;
+  const next=prompt('给勾选的 '+ids.length+' 个账号统一设置标签（留空 = 清空标签，覆盖原有标签）：');
+  if(next===null)return;
+  const tags=next.trim();
+  const tag=document.getElementById('batch-tag-btn');
+  batchRunning=true;updateBatchButtons();tag.textContent='保存中…';tag.disabled=true;
+  const fails=[];
+  for(const id of ids){
+    try{
+      const rsp=await fetch('/api/openai/accounts/'+encodeURIComponent(id)+'/tags',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tags:tags})});
+      if(!rsp.ok)fails.push(labelOf(id)+'：'+await rsp.text());
+    }catch(err){fails.push(labelOf(id)+'：'+err.message)}
+  }
+  batchRunning=false;
+  await loadAccounts().catch(()=>{});
+  if(fails.length)alert('失败 '+fails.length+' 个：\n'+fails.join('\n'));
+});
+// ===== 全局模型切换:把所有拥有该模型的账号(不分启用与否)统一切成所选模型 =====
 document.getElementById('global-model').addEventListener('change',async event=>{
   const sel=event.target;const model=sel.value;sel.value='';if(!model||batchRunning)return;
-  const enabled=allAccounts.filter(a=>a.enabled!==false);
-  const targets=enabled.filter(a=>modelList(a).some(m=>m.model===model));
-  const skipped=enabled.length-targets.length;
+  const targets=allAccounts.filter(a=>modelList(a).some(m=>m.model===model));
+  const skipped=allAccounts.length-targets.length;
   let label=model;for(const a of allAccounts){const m=modelList(a).find(x=>x.model===model);if(m){label=m.display_name||m.model;break}}
-  if(!targets.length){alert('没有【已启用】且拥有「'+label+'」的账号可切换。');return}
-  if(!confirm('把 '+targets.length+' 个已启用账号的模型统一切换成「'+label+'」吗？'+(skipped?'\n（另有 '+skipped+' 个已启用账号目录里没有该模型，将跳过）':'')))return;
+  if(!targets.length){alert('没有拥有「'+label+'」的账号可切换。');return}
+  if(!confirm('把 '+targets.length+' 个账号的模型统一切换成「'+label+'」吗？'+(skipped?'\n（另有 '+skipped+' 个账号目录里没有该模型，将跳过）':'')))return;
   batchRunning=true;updateBatchButtons();
   const fails=[];
   for(const a of targets){
