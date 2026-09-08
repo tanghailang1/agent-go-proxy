@@ -35,6 +35,7 @@ type logWriter struct {
 }
 
 func newLogWriter(dir string) *logWriter {
+	cleanupOldLogs(dir)
 	lw := &logWriter{
 		dir: dir,
 		ch:  make(chan logEntry, 1024),
@@ -43,6 +44,55 @@ func newLogWriter(dir string) *logWriter {
 	go lw.loop()
 	return lw
 }
+
+// cleanupOldLogs 清理 logDir 中当天以前的历史日志文件和目录
+func cleanupOldLogs(dir string) {
+	if dir == "" {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	todayPrefix := now.Format("2006-01-02")
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "." || name == ".." || name == ".DS_Store" || name == ".gitignore" {
+			continue
+		}
+
+		isOld := false
+		// 规则 1：以 YYYY-MM-DD 开头的文件或目录，判断日期是否早于今天
+		if len(name) >= 10 && name[4] == '-' && name[7] == '-' {
+			datePart := name[:10]
+			if datePart < todayPrefix {
+				isOld = true
+			}
+		}
+
+		// 规则 2：按最后修改时间判断是否早于当天零点
+		if !isOld {
+			if info, err := entry.Info(); err == nil {
+				if info.ModTime().Before(todayStart) {
+					isOld = true
+				}
+			}
+		}
+
+		if isOld {
+			target := filepath.Join(dir, name)
+			if err := os.RemoveAll(target); err != nil {
+				log.Printf("clean old log %s: %v", target, err)
+			} else {
+				log.Printf("cleaned old log: %s", target)
+			}
+		}
+	}
+}
+
 
 func (lw *logWriter) Write(entry logEntry) {
 	select {
