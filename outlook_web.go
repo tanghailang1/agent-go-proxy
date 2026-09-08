@@ -330,6 +330,9 @@ const outlookHTML = `
     *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}.app{display:flex;min-height:100vh}
     .sidebar{width:208px;flex-shrink:0;background:#fff;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;align-self:flex-start;height:100vh;transition:width .16s ease,padding .16s ease}.sidebar .brand-row{display:flex;align-items:center;gap:8px;padding:6px 2px 18px 10px}.sidebar .brand{font-size:13px;font-weight:700;color:var(--muted);letter-spacing:.06em;flex:1;white-space:nowrap;overflow:hidden}.sidebar-toggle{width:30px;height:30px;padding:0;border-radius:7px;border:1px solid var(--line);background:#fff;color:#667284;font-weight:800}.app.sidebar-collapsed .sidebar{width:58px;padding-left:10px;padding-right:10px}.app.sidebar-collapsed .brand{display:none}.app.sidebar-collapsed .nav-item{padding:10px 0;text-align:center;font-size:0}.app.sidebar-collapsed .nav-item::first-letter{font-size:15px}.app.sidebar-collapsed .sidebar-toggle{transform:rotate(180deg)}
     .nav-item{display:block;padding:10px 12px;border-radius:8px;color:var(--text);font-weight:500;margin-bottom:4px;text-decoration:none}.nav-item:hover{background:#eef2fa}.nav-item.active{background:#eaf1ff;color:var(--blue);font-weight:600}
+    .nav-prio{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;font-size:10px;line-height:1;margin-left:6px;border-radius:999px;background:#eef1f6;color:#6b7280;font-weight:700;vertical-align:1px}
+    .nav-item.active .nav-prio{background:#dbe8ff;color:var(--blue)}
+    .app.sidebar-collapsed .nav-prio{display:none}
     .page{flex:1;min-width:0;padding:22px 28px 56px}.top{display:flex;align-items:center;flex-wrap:wrap;gap:16px}.top h1{font-size:18px;font-weight:600;margin:0;flex:1}button{height:42px;border:1px solid var(--line);border-radius:7px;background:#fff;padding:0 14px;font:inherit;color:var(--text);cursor:pointer;transition:transform .06s ease,box-shadow .12s ease,background .12s ease}
     button:hover:not(:disabled){background:#f3f6fc}button:active:not(:disabled){transform:translateY(1px) scale(.985);box-shadow:inset 0 2px 7px rgba(20,30,50,.16)}button:disabled{opacity:.6;cursor:not-allowed}
     button.busy::before{content:'';display:inline-block;width:11px;height:11px;margin-right:7px;vertical-align:-1px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.panel{margin-top:18px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 3px rgba(20,30,50,.05);overflow-x:auto}
@@ -403,18 +406,18 @@ const outlookHTML = `
     <div class="brand-row"><div class="brand">AGENT-GO-PROXY</div><button class="sidebar-toggle" id="sidebar-toggle" type="button" title="收起/展开侧栏">‹</button></div>
     <nav>
       <a class="nav-item" href="/">Dashboard</a>
-      <a class="nav-item" href="/routes">路由</a>
-      <a class="nav-item" href="/chains">链式代理</a>
+      <a class="nav-item" href="/api-keys">API Key<span class="nav-prio">1</span></a>
+      <a class="nav-item" href="/chains">链式代理<span class="nav-prio">2</span></a>
+      <a class="nav-item" href="/routes">路由<span class="nav-prio">3</span></a>
       <a class="nav-item" href="/openai">OPENAI</a>
       <a class="nav-item" href="/xai">XAI</a>
       <a class="nav-item" href="/gemini">GEMINI</a>
       <a class="nav-item active" href="/outlook">OUTLOOK</a>
-      <a class="nav-item" href="/api-keys">API Key</a>
       <a class="nav-item" href="/herosms">HeroSMS</a>
     </nav>
   </aside>
   <main class="page">
-    <div class="top"><h1>OUTLOOK · 已登录账号<span class="count-badge" id="account-count"></span></h1><span class="master-toggle" title="每 10 分钟自动刷新一次全部账号的 token,让登录态在过期前被续上">定时刷新<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><button class="btn-primary" id="login-btn" type="button">+ 登录账号</button><button id="add-btn" type="button">+ 新增账号</button><button id="import-btn" type="button" title="粘贴 邮箱----密码----client_id----refresh_token 批量导入 IMAP/Graph 账号">批量导入</button><button id="refresh-all-btn" type="button" title="逐个刷新所有有 token 的账号(后台异步执行)">刷新全部 Token</button><button class="batch-outlook-login-btn" id="batch-outlook-login-btn" type="button" title="对下方勾选、且保存了密码的账号,按顺序逐个自动登录 Outlook" disabled>登录</button><button class="batch-signup-btn" id="batch-signup-btn" type="button" title="对下方勾选的账号,按顺序逐个自动注册 GPT" disabled>注册GPT</button><button class="batch-signup-btn" id="batch-grok-signup-btn" type="button" title="对下方勾选、且未注册 Grok 的账号,按顺序逐个自动注册 Grok" disabled>注册Grok</button><button class="batch-login-btn" id="batch-login-btn" type="button" title="对下方勾选的账号,按顺序逐个登录 Codex" disabled>登录Codex</button><button class="batch-delete-btn" id="batch-delete-btn" type="button" title="删除下方勾选的账号(含 token 与 cookie)" disabled>批量删除</button></div>
+    <div class="top"><h1>OUTLOOK · 已登录账号<span class="count-badge" id="account-count"></span></h1><span class="master-toggle" title="每 10 分钟自动刷新一次全部账号的 token,让登录态在过期前被续上">定时刷新<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><button class="btn-primary" id="login-btn" type="button">+ 登录账号</button><button id="add-btn" type="button">+ 新增账号</button><button id="import-btn" type="button" title="粘贴 邮箱----密码----client_id----refresh_token 批量导入 IMAP/Graph 账号">批量导入</button><button id="refresh-all-btn" type="button" title="逐个刷新所有有 token 的账号(后台异步执行)">刷新全部 Token</button><button class="batch-outlook-login-btn" id="batch-outlook-login-btn" type="button" title="对下方勾选、且保存了密码的账号,按顺序逐个自动登录 Outlook" disabled>登录OUTLOOK</button><button class="batch-signup-btn" id="batch-signup-btn" type="button" title="对下方勾选的账号,按顺序逐个自动注册 GPT" disabled>注册GPT</button><button class="batch-signup-btn" id="batch-grok-signup-btn" type="button" title="对下方勾选、且未注册 Grok 的账号,按顺序逐个自动注册 Grok" disabled>注册Grok</button><button class="batch-login-btn" id="batch-login-btn" type="button" title="对下方勾选的账号,按顺序逐个登录 GPT (Codex)" disabled>登录GPT</button><button class="batch-delete-btn" id="batch-delete-btn" type="button" title="删除下方勾选的账号(含 token 与 cookie)" disabled>批量删除</button></div>
     <div class="notice">点「+ 登录账号」会弹出一个独立 profile 的 Chrome 窗口，你手动登录完成后自动抓取 cookie 与 token 入库（不会用你日常的 Chrome，也不会碰它的 cookie）。数据存在 <span class="mono">outlook_login_tokens</span> 表，与 outlook-login-automation skill 共用。点「刷新 Token」用库里 cookie 走 authorize?prompt=none 静默流程同时刷新 access / refresh token，无需重新登录。</div>
     <section class="panel">
       <div class="login-box" id="login-box">
@@ -430,15 +433,17 @@ const outlookHTML = `
       <div class="filter-bar">
         <div class="fi"><label for="filter-email">邮箱</label><input id="filter-email" type="text" placeholder="包含关键字" autocomplete="off"></div>
         <div class="fi"><label for="filter-tags">标签</label><input id="filter-tags" type="text" placeholder="包含关键字" autocomplete="off"></div>
-        <div class="fi"><label for="filter-codex">Codex</label><select id="filter-codex"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div><div class="fi"><label for="filter-grok">Grok</label><select id="filter-grok"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div>
+        <div class="fi"><label for="filter-gpt">注册GPT</label><select id="filter-gpt"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div>
+        <div class="fi"><label for="filter-gpt-login">登录GPT</label><select id="filter-gpt-login"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div>
+        <div class="fi"><label for="filter-grok-signup">注册Grok</label><select id="filter-grok-signup"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div>
+        <div class="fi"><label for="filter-grok">Grok</label><select id="filter-grok"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div>
         <div class="fi"><label for="filter-status">刷新状态</label><select id="filter-status"><option value="">全部</option><option value="ok">正常</option><option value="bad">失败</option><option value="none">未刷新</option></select></div>
         <div class="fi"><label for="filter-protocol">协议</label><select id="filter-protocol"><option value="">全部</option><option value="owa">OWA</option><option value="imap">IMAP</option><option value="graph">Graph</option></select></div>
-        <div class="fi"><label for="filter-gpt">注册GPT</label><select id="filter-gpt"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div><div class="fi"><label for="filter-grok-signup">注册Grok</label><select id="filter-grok-signup"><option value="">全部</option><option value="yes">是</option><option value="no">否</option></select></div>
         <div class="fi"><label for="filter-date-from">创建时间</label><input id="filter-date-from" type="date" title="起始日期(含)"><span class="filter-dash">~</span><input id="filter-date-to" type="date" title="结束日期(含)"></div>
         <button class="filter-clear" id="filter-clear" type="button">清空</button>
       </div>
       <table>
-        <thead><tr><th class="col-sel"><input type="checkbox" id="select-all-page" title="全选/取消本页"></th><th>账号</th><th>Codex</th><th>Grok</th><th>协议</th><th>Access Token 过期</th><th>刷新状态</th><th>操作</th><th>标签</th><th>Cookie</th><th>创建时间</th></tr></thead>
+        <thead><tr><th class="col-sel"><input type="checkbox" id="select-all-page" title="全选/取消本页"></th><th>账号</th><th>注册GPT</th><th>登录GPT</th><th>Grok</th><th>协议</th><th>Access Token 过期</th><th>刷新状态</th><th>操作</th><th>标签</th><th>Cookie</th><th>创建时间</th></tr></thead>
         <tbody id="account-rows"></tbody>
       </table>
       <div class="pager" id="pager"></div>
@@ -530,9 +535,10 @@ let currentPage=1;            // 1 基页码
 let pageSize=10;             // 每页条数
 let batchRunning=false;       // 批量任务进行中(禁用单账号/批量按钮,避免并发)
 const selectedIds=new Set();  // 已勾选账号 id(字符串),仅当前页有效:翻页/改每页条数即清空
-// 过滤条件:标签(子串)/Codex(是否)/刷新状态,由过滤栏控件驱动。
-const filters={email:'',tags:'',codex:'',grok:'',status:'',protocol:'',gpt:'',grokSignup:'',dateFrom:'',dateTo:''};
-function isCodexYes(a){return !!(a.has_codex_account||a.has_gpt_account)}
+// 过滤条件:标签(子串)/注册GPT/登录GPT/刷新状态等,由过滤栏控件驱动。
+const filters={email:'',tags:'',gptLogin:'',grok:'',status:'',protocol:'',gpt:'',grokSignup:'',dateFrom:'',dateTo:''};
+function isGptLoginYes(a){return !!(a.has_codex_account||a.has_gpt_account)}
+const isCodexYes=isGptLoginYes;
 function isGptYes(a){return !!(a.registered_gpt_account||a.has_gpt_account)}
 function isGrokYes(a){return !!a.has_grok_account}
 function isGrokRegistered(a){return !!(a.registered_grok_account||a.has_grok_account)}
@@ -545,8 +551,8 @@ function applyFilters(list){
   return list.filter(a=>{
     if(email&&!String(a.email||'').toLowerCase().includes(email))return false;
     if(tag&&!String(a.tags||'').toLowerCase().includes(tag))return false;
-    if(filters.codex==='yes'&&!isCodexYes(a))return false;
-    if(filters.codex==='no'&&isCodexYes(a))return false;
+    if(filters.gptLogin==='yes'&&!isGptLoginYes(a))return false;
+    if(filters.gptLogin==='no'&&isGptLoginYes(a))return false;
     if(filters.grok==='yes'&&!isGrokYes(a))return false;
     if(filters.grok==='no'&&isGrokYes(a))return false;
     if(filters.status&&statusKind(a)!==filters.status)return false;
@@ -574,8 +580,8 @@ function updateBatchButtons(){
   if(su){su.textContent='注册GPT'+(n?'（'+n+'）':'');su.disabled=running||!n}
   if(gsu){const gn=selectedInOrder().filter(id=>{const a=allAccounts.find(x=>String(x.id)===String(id));return a&&!isGrokRegistered(a)}).length;gsu.textContent='注册Grok'+(gn?'（'+gn+'）':'');gsu.disabled=running||!gn}
   if(gl){const gm=selectedWithPassword().length;gl.textContent='登录Grok'+(gm?'（'+gm+'）':'');gl.disabled=running||!gm}
-  if(lg){lg.textContent='登录Codex'+(n?'（'+n+'）':'');lg.disabled=running||!n}
-  if(ol){const m=selectedWithPassword().length;ol.textContent='登录'+(m?'（'+m+'）':'');ol.disabled=running||!m}
+  if(lg){lg.textContent='登录GPT'+(n?'（'+n+'）':'');lg.disabled=running||!n}
+  if(ol){const m=selectedWithPassword().length;ol.textContent='登录OUTLOOK'+(m?'（'+m+'）':'');ol.disabled=running||!m}
   const del=document.getElementById('batch-delete-btn');
   if(del){del.textContent='批量删除'+(n?'（'+n+'）':'');del.disabled=running||!n}
 }
@@ -592,7 +598,8 @@ function rowHtml(item){
   return '<tr>'+
     '<td class="col-sel"><input type="checkbox" class="row-check" data-select-id="'+item.id+'"'+(sel?' checked':'')+'></td>'+
     '<td><a class="account-link" href="/outlook/accounts/'+item.id+'" title="点击查看邮件与详情"><div class="email">'+esc(item.email||'-')+'</div>'+(item.display_name?'<div class="sub">'+esc(item.display_name)+'</div>':'')+'</a></td>'+
-    '<td>'+((item.has_codex_account||item.has_gpt_account)?'<span class="pill gpt-yes">是</span>':'<span class="pill gpt-no">否</span>')+'</td>'+
+    '<td>'+(isGptYes(item)?'<span class="pill gpt-yes">是</span>':'<span class="pill gpt-no">否</span>')+'</td>'+
+    '<td>'+(isGptLoginYes(item)?'<span class="pill gpt-yes">是</span>':'<span class="pill gpt-no">否</span>')+'</td>'+
     '<td>'+(item.has_grok_account?'<span class="pill gpt-yes">是</span>':'<span class="pill gpt-no">否</span>')+'</td>'+
     '<td>'+protocolBadge(item.protocol)+'</td>'+
     '<td>'+tokenText(item.access_token_expires_at)+'</td>'+
@@ -602,7 +609,7 @@ function rowHtml(item){
       '<button class="send-btn" data-send-id="'+item.id+'" data-email="'+esc(item.email||'')+'" type="button"'+(item.access_token_len?' title="用这个邮箱发一封邮件"':' disabled title="没有 access token，先登录或刷新 Token"')+'>发邮件</button>'+
       ((item.registered_gpt_account||item.has_codex_account||item.has_gpt_account)?'':'<button class="signup-btn" data-signup-id="'+item.id+'" type="button" title="用这个邮箱自动注册 ChatGPT 账号(CDP 自动化)">注册GPT</button>')+
       (isGrokRegistered(item)?'':'<button class="grok-signup-btn signup-btn" data-grok-signup-id="'+item.id+'" type="button" title="用这个邮箱自动注册 Grok 账号">注册Grok</button>')+
-      '<button class="gptlogin-btn" data-gptlogin-id="'+item.id+'" type="button" title="把这个邮箱的 GPT 账号登进 Codex(含手机验证)">登录Codex</button>'+
+      '<button class="gptlogin-btn" data-gptlogin-id="'+item.id+'" type="button" title="把这个邮箱的 GPT 账号登进 Codex(含手机验证)">登录GPT</button>'+
       '<button class="refresh-btn" data-refresh-id="'+item.id+'" type="button" title="刷新 access + refresh token">刷新 Token</button>'+
       ((item.access_token_len||item.cookie_count)?'<button class="logout-btn" data-logout-id="'+item.id+'" type="button" title="登出：清掉 token 与会话 cookie，之后可重新点「登录」">登出</button>':'')+
       '<button class="edit-btn" data-edit-id="'+item.id+'" type="button" title="修改邮箱/密码">修改</button>'+
@@ -949,7 +956,7 @@ const gptBox=document.getElementById('gpt-box');
 let gptTimer=null,gptId=null,gptKind=null;
 function showGptBox(title,detail){document.getElementById('gpt-title').textContent=title;document.getElementById('gpt-status').textContent=detail||'';gptBox.classList.add('show')}
 function hideGptBox(){gptBox.classList.remove('show')}
-const GPT_LABEL={signup:'注册 GPT',login:'登录 Codex'};
+const GPT_LABEL={signup:'注册 GPT',login:'登录 GPT'};
 const GPT_DONE={completed:'完成',failed:'失败',human_verification:'需人工(人机验证)',cancelled:'已取消'};
 async function startGptTask(kind,id){
   const url=kind==='signup'?('/api/outlook/accounts/'+id+'/gpt-signup'):('/api/outlook/accounts/'+id+'/gpt-login');
@@ -1101,15 +1108,15 @@ document.getElementById('pager').addEventListener('change',event=>{
   const sel=event.target.closest('#page-size');if(!sel)return;
   pageSize=parseInt(sel.value,10)||10;currentPage=1;selectedIds.clear();renderPage();
 });
-// ===== 过滤栏:标签/Codex/刷新状态,改动即回到第 1 页重渲染 =====
+// ===== 过滤栏:标签/注册GPT/登录GPT/刷新状态等,改动即回到第 1 页重渲染 =====
 function onFilterChange(){
   filters.email=document.getElementById('filter-email').value;
   filters.tags=document.getElementById('filter-tags').value;
-  filters.codex=document.getElementById('filter-codex').value;
+  filters.gpt=document.getElementById('filter-gpt').value;
+  filters.gptLogin=document.getElementById('filter-gpt-login').value;
   filters.grok=document.getElementById('filter-grok').value;
   filters.status=document.getElementById('filter-status').value;
   filters.protocol=document.getElementById('filter-protocol').value;
-  filters.gpt=document.getElementById('filter-gpt').value;
   filters.grokSignup=document.getElementById('filter-grok-signup').value;
   filters.dateFrom=document.getElementById('filter-date-from').value;
   filters.dateTo=document.getElementById('filter-date-to').value;
@@ -1117,27 +1124,28 @@ function onFilterChange(){
 }
 document.getElementById('filter-email').addEventListener('input',onFilterChange);
 document.getElementById('filter-tags').addEventListener('input',onFilterChange);
-document.getElementById('filter-codex').addEventListener('change',onFilterChange);
+document.getElementById('filter-gpt').addEventListener('change',onFilterChange);
+document.getElementById('filter-gpt-login').addEventListener('change',onFilterChange);
 document.getElementById('filter-grok').addEventListener('change',onFilterChange);
 document.getElementById('filter-status').addEventListener('change',onFilterChange);
 document.getElementById('filter-protocol').addEventListener('change',onFilterChange);
-document.getElementById('filter-gpt').addEventListener('change',onFilterChange);
 document.getElementById('filter-grok-signup').addEventListener('change',onFilterChange);
 document.getElementById('filter-date-from').addEventListener('change',onFilterChange);
 document.getElementById('filter-date-to').addEventListener('change',onFilterChange);
 document.getElementById('filter-clear').addEventListener('click',()=>{
   document.getElementById('filter-email').value='';
   document.getElementById('filter-tags').value='';
-  document.getElementById('filter-codex').value='';
+  document.getElementById('filter-gpt').value='';
+  document.getElementById('filter-gpt-login').value='';
   document.getElementById('filter-grok').value='';
   document.getElementById('filter-status').value='';
   document.getElementById('filter-protocol').value='';
-  document.getElementById('filter-gpt').value='';
   document.getElementById('filter-grok-signup').value='';
   document.getElementById('filter-date-from').value='';
   document.getElementById('filter-date-to').value='';
   onFilterChange();
 });
+
 // ===== 批量注册GPT / 登录Codex:对勾选账号按顺序逐个跑,复用单账号接口 =====
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 let batchTitle='';
