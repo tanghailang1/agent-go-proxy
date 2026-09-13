@@ -472,8 +472,9 @@ func fallback(value, fallback string) string {
 }
 
 func limitString(value string, max int) string {
-	if len(value) <= max {
+	r := []rune(value)
+	if len(r) <= max {
 		return value
 	}
-	return value[:max] + "..."
+	return string(r[:max]) + "..."
 }

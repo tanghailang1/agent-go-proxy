@@ -18,6 +18,43 @@ type Store struct {
 	db *sql.DB
 }
 
+// CatPoolDevice 是本地短信猫池管理后台的连接配置。短信协议尚未确认前，
+// 本页只保存配置、测试 HTTP 连通性和提供后台入口，不猜测设备接口。
+type CatPoolDevice struct {
+	ID            int64     `json:"id"`
+	Name          string    `json:"name"`
+	BaseURL       string    `json:"base_url"`
+	Username      string    `json:"username"`
+	Password      string    `json:"password,omitempty"`
+	Enabled       bool      `json:"enabled"`
+	AuthCookies   string    `json:"-"`
+	AuthExpiresAt time.Time `json:"auth_expires_at,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// CatPoolNumber 把一张已插入猫池的 SIM 卡绑定到固定设备和卡槽。
+type CatPoolNumber struct {
+	ID                   int64     `json:"id"`
+	DeviceID             int64     `json:"device_id"`
+	DeviceName           string    `json:"device_name,omitempty"`
+	Phone                string    `json:"phone"`
+	Slot                 string    `json:"slot"`
+	Country              string    `json:"country"`
+	Enabled              bool      `json:"enabled"`
+	UsedAt               time.Time `json:"used_at,omitempty"`
+	UsedOutlookAccountID int64     `json:"used_outlook_account_id,omitempty"`
+	ReservedAt           time.Time `json:"reserved_at,omitempty"`
+	ReservedForOutlookID int64     `json:"reserved_for_outlook_id,omitempty"`
+	UnavailableAt        time.Time `json:"unavailable_at,omitempty"`
+	UnavailableReason    string    `json:"unavailable_reason,omitempty"`
+	NoSMSAt              time.Time `json:"no_sms_at,omitempty"`
+	SMSFailCount         int       `json:"sms_fail_count"`
+	OTP                  string    `json:"otp,omitempty"`
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
+}
+
 type StartTraceInput struct {
 	SessionID    string
 	AccountID    string
@@ -583,6 +620,41 @@ func (s *Store) migrate(ctx context.Context) error {
 			INDEX idx_hsal_service_country (service, country_id),
 			INDEX idx_hsal_result (result)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS catpool_devices (
+			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+			name VARCHAR(128) NOT NULL DEFAULT '',
+			base_url VARCHAR(512) NOT NULL DEFAULT '',
+			username VARCHAR(255) NOT NULL DEFAULT '',
+			password TEXT NOT NULL,
+			enabled TINYINT(1) NOT NULL DEFAULT 1,
+			auth_cookies LONGTEXT NOT NULL,
+			auth_expires_at DATETIME(6) NULL,
+			created_at DATETIME(6) NOT NULL,
+			updated_at DATETIME(6) NOT NULL,
+			UNIQUE KEY uk_catpool_devices_name (name)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS catpool_numbers (
+			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+			device_id BIGINT UNSIGNED NOT NULL,
+			phone VARCHAR(64) NOT NULL,
+			slot VARCHAR(32) NOT NULL,
+			country VARCHAR(64) NOT NULL DEFAULT '',
+			enabled TINYINT(1) NOT NULL DEFAULT 1,
+			used_at DATETIME(6) NULL,
+			used_outlook_account_id BIGINT UNSIGNED NULL,
+			reserved_at DATETIME(6) NULL,
+			reserved_for_outlook_id BIGINT UNSIGNED NULL,
+			unavailable_at DATETIME(6) NULL,
+			unavailable_reason VARCHAR(255) NOT NULL DEFAULT '',
+			no_sms_at DATETIME(6) NULL,
+			sms_fail_count INT NOT NULL DEFAULT 0,
+			otp VARCHAR(32) NOT NULL DEFAULT '',
+			created_at DATETIME(6) NOT NULL,
+			updated_at DATETIME(6) NOT NULL,
+			UNIQUE KEY uk_catpool_number_device_phone (device_id, phone),
+			UNIQUE KEY uk_catpool_number_device_slot (device_id, slot),
+			INDEX idx_catpool_numbers_device_enabled (device_id, enabled)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 		`CREATE TABLE IF NOT EXISTS herosms_country_blacklist (
 			id BIGINT AUTO_INCREMENT PRIMARY KEY,
 			service VARCHAR(32) NOT NULL DEFAULT '',
@@ -710,6 +782,33 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	if err := s.ensureColumn(ctx, "conversations", "account_id", "VARCHAR(128) NOT NULL DEFAULT '' AFTER session_id"); err != nil {
 		return err
+	}
+	if err := s.ensureColumn(ctx, "catpool_devices", "auth_cookies", "LONGTEXT NOT NULL DEFAULT '' AFTER enabled"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "catpool_devices", "auth_expires_at", "DATETIME(6) NULL AFTER auth_cookies"); err != nil {
+		return err
+	}
+	// 早期版本曾把 auth_cookies 补成 NOT NULL 但无默认值，导致新建设备 INSERT 失败。
+	// 无论列是新建还是已存在，这里统一修正默认值。
+	if _, err := s.db.ExecContext(ctx, "ALTER TABLE catpool_devices MODIFY COLUMN auth_cookies LONGTEXT NOT NULL"); err != nil {
+		return err
+	}
+	for _, column := range [][2]string{
+		{"country", "VARCHAR(64) NOT NULL DEFAULT '' AFTER slot"},
+		{"used_at", "DATETIME(6) NULL AFTER enabled"},
+		{"used_outlook_account_id", "BIGINT UNSIGNED NULL AFTER used_at"},
+		{"reserved_at", "DATETIME(6) NULL AFTER used_outlook_account_id"},
+		{"reserved_for_outlook_id", "BIGINT UNSIGNED NULL AFTER reserved_at"},
+		{"unavailable_at", "DATETIME(6) NULL AFTER reserved_for_outlook_id"},
+		{"unavailable_reason", "VARCHAR(255) NOT NULL DEFAULT '' AFTER unavailable_at"},
+		{"no_sms_at", "DATETIME(6) NULL AFTER unavailable_reason"},
+		{"sms_fail_count", "INT NOT NULL DEFAULT 0 AFTER no_sms_at"},
+		{"otp", "VARCHAR(32) NOT NULL DEFAULT '' AFTER sms_fail_count"},
+	} {
+		if err := s.ensureColumn(ctx, "catpool_numbers", column[0], column[1]); err != nil {
+			return err
+		}
 	}
 	if err := s.ensureColumn(ctx, "conversations", "tags", "VARCHAR(255) NOT NULL DEFAULT '' AFTER first_prompt"); err != nil {
 		return err
@@ -875,6 +974,26 @@ func (s *Store) migrate(ctx context.Context) error {
 	// graph(refresh_token 换 Graph scope + graph.microsoft.com)。存量行没这列时按 owa 兜底。
 	if err := s.ensureColumn(ctx, "outlook_login_tokens", "protocol", "VARCHAR(16) NOT NULL DEFAULT 'owa' AFTER email"); err != nil {
 		return err
+	}
+	// 规范化清洗历史卡槽格式：去除 DEVICE / 设备 等前缀，统一为 01A 格式
+	if done, err := s.GetSetting(ctx, "migration_catpool_slot_format_v1", "0"); err != nil {
+		return err
+	} else if done != "1" {
+		rows, err := s.db.QueryContext(ctx, `SELECT id, slot FROM catpool_numbers`)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id int64
+				var oldSlot string
+				if err := rows.Scan(&id, &oldSlot); err == nil {
+					newSlot := normalizeCatPoolStoredSlot(oldSlot)
+					if newSlot != oldSlot && newSlot != "" {
+						_, _ = s.db.ExecContext(ctx, `UPDATE catpool_numbers SET slot=? WHERE id=?`, newSlot, id)
+					}
+				}
+			}
+			_ = s.SetSetting(ctx, "migration_catpool_slot_format_v1", "1")
+		}
 	}
 	return nil
 }
@@ -2115,7 +2234,10 @@ func (s *Store) SubagentLinks(ctx context.Context, conversations []ConversationS
 		placeholders = append(placeholders, "?")
 		args = append(args, c.ID)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT conversation_id, COALESCE(request_body,''), COALESCE(response_body,''), COALESCE(sse_events, JSON_ARRAY())
+	rows, err := s.db.QueryContext(ctx, `SELECT conversation_id,
+			COALESCE(LEFT(request_body, 12000),''),
+			COALESCE(LEFT(response_body, 12000),''),
+			COALESCE(LEFT(CAST(sse_events AS CHAR), 12000),'[]')
 		FROM traces WHERE conversation_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
 		return nil, err
@@ -2734,7 +2856,6 @@ func (s *Store) CheckAndCleanupTracesIfNeeded(ctx context.Context) (bool, error)
 	return true, nil
 }
 
-
 // GetAPIKeyDirectEnabled 返回是否启用 API Key 直连通道。
 // 默认为 true。当设为 false 时，代理跳过 API Key 匹配，按优先级走链式代理/单路由/官方默认上游。
 func (s *Store) GetAPIKeyDirectEnabled(ctx context.Context) (bool, error) {
@@ -2787,7 +2908,6 @@ func (s *Store) FirstEnabledOpenAIModel(ctx context.Context) (string, error) {
 	}
 	return strings.TrimSpace(model), nil
 }
-
 
 func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, api_key, provider, enabled, created_at, updated_at
@@ -4081,6 +4201,372 @@ func (s *Store) UpdateGeminiAccountSettings(ctx context.Context, id int64, model
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) ListCatPoolDevices(ctx context.Context) ([]CatPoolDevice, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, base_url, username, password, enabled, auth_cookies, auth_expires_at, created_at, updated_at
+		FROM catpool_devices ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]CatPoolDevice, 0)
+	for rows.Next() {
+		var device CatPoolDevice
+		var authExpiresAt sql.NullTime
+		if err := rows.Scan(&device.ID, &device.Name, &device.BaseURL, &device.Username, &device.Password, &device.Enabled, &device.AuthCookies, &authExpiresAt, &device.CreatedAt, &device.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if authExpiresAt.Valid {
+			device.AuthExpiresAt = authExpiresAt.Time
+		}
+		out = append(out, device)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetCatPoolDevice(ctx context.Context, id int64) (CatPoolDevice, error) {
+	var device CatPoolDevice
+	var authExpiresAt sql.NullTime
+	err := s.db.QueryRowContext(ctx, `SELECT id, name, base_url, username, password, enabled, auth_cookies, auth_expires_at, created_at, updated_at
+		FROM catpool_devices WHERE id=?`, id).Scan(
+		&device.ID, &device.Name, &device.BaseURL, &device.Username, &device.Password, &device.Enabled, &device.AuthCookies, &authExpiresAt, &device.CreatedAt, &device.UpdatedAt,
+	)
+	if authExpiresAt.Valid {
+		device.AuthExpiresAt = authExpiresAt.Time
+	}
+	return device, err
+}
+
+func (s *Store) UpdateCatPoolDeviceSession(ctx context.Context, id int64, cookies string, expiresAt time.Time) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE catpool_devices SET auth_cookies=?, auth_expires_at=? WHERE id=?`, cookies, expiresAt, id)
+	if err != nil {
+		return err
+	}
+	if count, err := result.RowsAffected(); err != nil {
+		return err
+	} else if count == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) CreateCatPoolDevice(ctx context.Context, device CatPoolDevice) (int64, error) {
+	now := time.Now()
+	result, err := s.db.ExecContext(ctx, `INSERT INTO catpool_devices
+		(name, base_url, username, password, enabled, auth_cookies, created_at, updated_at) VALUES (?, ?, ?, ?, ?, '', ?, ?)`,
+		device.Name, device.BaseURL, device.Username, device.Password, device.Enabled, now, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.LastInsertId()
+}
+
+func (s *Store) UpdateCatPoolDevice(ctx context.Context, id int64, device CatPoolDevice) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE catpool_devices SET name=?, base_url=?, username=?, password=?, enabled=?, updated_at=? WHERE id=?`,
+		device.Name, device.BaseURL, device.Username, device.Password, device.Enabled, time.Now(), id)
+	if err != nil {
+		return err
+	}
+	if affected, err := result.RowsAffected(); err != nil {
+		return err
+	} else if affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) DeleteCatPoolDevice(ctx context.Context, id int64) error {
+	result, err := s.db.ExecContext(ctx, `DELETE FROM catpool_devices WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if affected, err := result.RowsAffected(); err != nil {
+		return err
+	} else if affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) ListCatPoolNumbers(ctx context.Context, deviceID int64) ([]CatPoolNumber, error) {
+	query := `SELECT n.id, n.device_id, COALESCE(d.name,''), n.phone, n.slot, n.country, n.enabled, n.used_at, n.used_outlook_account_id, n.reserved_at, n.reserved_for_outlook_id, n.unavailable_at, n.unavailable_reason, n.no_sms_at, n.sms_fail_count, n.otp, n.created_at, n.updated_at
+		FROM catpool_numbers n
+		LEFT JOIN catpool_devices d ON d.id=n.device_id`
+	args := []any{}
+	if deviceID > 0 {
+		query += ` WHERE n.device_id=?`
+		args = append(args, deviceID)
+	}
+	query += ` ORDER BY n.device_id, n.slot, n.id`
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]CatPoolNumber, 0)
+	for rows.Next() {
+		var number CatPoolNumber
+		var usedAt, reservedAt, unavailableAt, noSMSAt sql.NullTime
+		var usedFor, reservedFor sql.NullInt64
+		if err := rows.Scan(&number.ID, &number.DeviceID, &number.DeviceName, &number.Phone, &number.Slot, &number.Country, &number.Enabled, &usedAt, &usedFor, &reservedAt, &reservedFor, &unavailableAt, &number.UnavailableReason, &noSMSAt, &number.SMSFailCount, &number.OTP, &number.CreatedAt, &number.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if usedAt.Valid {
+			number.UsedAt = usedAt.Time
+		}
+		if usedFor.Valid {
+			number.UsedOutlookAccountID = usedFor.Int64
+		}
+		if reservedAt.Valid {
+			number.ReservedAt = reservedAt.Time
+		}
+		if reservedFor.Valid {
+			number.ReservedForOutlookID = reservedFor.Int64
+		}
+		if unavailableAt.Valid {
+			number.UnavailableAt = unavailableAt.Time
+		}
+		if noSMSAt.Valid {
+			number.NoSMSAt = noSMSAt.Time
+		}
+		out = append(out, number)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ClaimUnusedCatPoolNumber(ctx context.Context, outlookAccountID int64) (CatPoolNumber, error) {
+	// 自动检查已启用的CatPool会话，若已过期或即将过期（3分钟内），尝试自动重登续期
+	if devices, err := s.ListCatPoolDevices(ctx); err == nil {
+		for _, d := range devices {
+			if d.Enabled && (strings.TrimSpace(d.AuthCookies) == "" || d.AuthExpiresAt.IsZero() || !time.Now().Add(3*time.Minute).Before(d.AuthExpiresAt)) {
+				_, _ = ensureCatPoolDeviceSession(ctx, s, d)
+			}
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return CatPoolNumber{}, err
+	}
+	defer tx.Rollback()
+	now := time.Now()
+	var number CatPoolNumber
+	var usedAt, reservedAt, unavailableAt, noSMSAt sql.NullTime
+	var usedFor, reservedFor sql.NullInt64
+	err = tx.QueryRowContext(ctx, `SELECT n.id, n.device_id, n.phone, n.slot, n.country, n.enabled, n.used_at, n.used_outlook_account_id, n.reserved_at, n.reserved_for_outlook_id, n.unavailable_at, n.unavailable_reason, n.no_sms_at, n.sms_fail_count, n.otp, n.created_at, n.updated_at
+		FROM catpool_numbers n JOIN catpool_devices d ON d.id=n.device_id
+		WHERE n.enabled=1 AND n.used_at IS NULL AND n.unavailable_at IS NULL AND n.no_sms_at IS NULL AND d.enabled=1 AND d.auth_expires_at>?
+		  AND (n.reserved_at IS NULL OR n.reserved_at<?)
+		ORDER BY n.id LIMIT 1 FOR UPDATE`, now, now.Add(-30*time.Minute)).Scan(
+		&number.ID, &number.DeviceID, &number.Phone, &number.Slot, &number.Country, &number.Enabled, &usedAt, &usedFor, &reservedAt, &reservedFor, &unavailableAt, &number.UnavailableReason, &noSMSAt, &number.SMSFailCount, &number.OTP, &number.CreatedAt, &number.UpdatedAt)
+	if err != nil {
+		return CatPoolNumber{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE catpool_numbers SET reserved_at=?, reserved_for_outlook_id=?, updated_at=? WHERE id=?`, now, outlookAccountID, now, number.ID); err != nil {
+		return CatPoolNumber{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return CatPoolNumber{}, err
+	}
+	if noSMSAt.Valid {
+		number.NoSMSAt = noSMSAt.Time
+	}
+	number.ReservedAt, number.ReservedForOutlookID = now, outlookAccountID
+	return number, nil
+}
+
+func (s *Store) FinishCatPoolNumberUse(ctx context.Context, id, outlookAccountID int64, success bool) error {
+	if success {
+		_, err := s.db.ExecContext(ctx, `UPDATE catpool_numbers SET used_at=?, used_outlook_account_id=?, reserved_at=NULL, reserved_for_outlook_id=NULL, sms_fail_count=0, updated_at=? WHERE id=? AND reserved_for_outlook_id=?`, time.Now(), outlookAccountID, time.Now(), id, outlookAccountID)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE catpool_numbers SET reserved_at=NULL, reserved_for_outlook_id=NULL, updated_at=? WHERE id=? AND reserved_for_outlook_id=? AND used_at IS NULL`, time.Now(), id, outlookAccountID)
+	return err
+}
+
+func (s *Store) MarkCatPoolNumberUnavailable(ctx context.Context, id, outlookAccountID int64, reason string) error {
+	now := time.Now()
+	cleanReason := truncate(strings.TrimSpace(reason), 190)
+	res, err := s.db.ExecContext(ctx, `UPDATE catpool_numbers
+		SET unavailable_at=?, unavailable_reason=?, reserved_at=NULL, reserved_for_outlook_id=NULL, updated_at=?
+		WHERE id=? AND used_at IS NULL`, now, cleanReason, now, id)
+	if err != nil {
+		log.Printf("[CatPool] 标记号码 id=%d 不可用失败 (cleanReason=%q): %v, 尝试使用兜底简短原因重试", id, cleanReason, err)
+		fallbackReason := "无法接收短信/已切换WhatsApp"
+		res, err = s.db.ExecContext(ctx, `UPDATE catpool_numbers
+			SET unavailable_at=?, unavailable_reason=?, reserved_at=NULL, reserved_for_outlook_id=NULL, updated_at=?
+			WHERE id=? AND used_at IS NULL`, now, fallbackReason, now, id)
+		if err != nil {
+			log.Printf("[CatPool] 兜底标记号码 id=%d 不可用依然失败: %v", id, err)
+			return err
+		}
+	}
+	n, _ := res.RowsAffected()
+	log.Printf("[CatPool] 标记号码 id=%d 不可用成功, reason=%q, rowsAffected=%d", id, cleanReason, n)
+	return nil
+}
+
+func (s *Store) MarkCatPoolNumberDisabled(ctx context.Context, id int64, reason string) error {
+	now := time.Now()
+	cleanReason := truncate(strings.TrimSpace(reason), 190)
+	query := `UPDATE catpool_numbers
+		SET enabled=0, unavailable_reason=?, reserved_at=NULL, reserved_for_outlook_id=NULL, updated_at=?
+		WHERE id=? AND used_at IS NULL`
+	res, err := s.db.ExecContext(ctx, query, cleanReason, now, id)
+	if err != nil {
+		log.Printf("[CatPool] 标记号码 id=%d 已停用失败 (cleanReason=%q): %v", id, cleanReason, err)
+		return err
+	}
+	n, _ := res.RowsAffected()
+	log.Printf("[CatPool] 标记号码 id=%d 已停用成功, reason=%q, rowsAffected=%d", id, cleanReason, n)
+	return nil
+}
+
+func (s *Store) RecordCatPoolNumberSMSFailure(ctx context.Context, id int64) (int, error) {
+	if id <= 0 {
+		return 0, errors.New("invalid id")
+	}
+	now := time.Now()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var curCount int
+	err = tx.QueryRowContext(ctx, `SELECT sms_fail_count FROM catpool_numbers WHERE id=? FOR UPDATE`, id).Scan(&curCount)
+	if err != nil {
+		return 0, err
+	}
+	newCount := curCount + 1
+	if newCount >= 2 {
+		reason := "连续2次收不到短信"
+		_, err = tx.ExecContext(ctx, `UPDATE catpool_numbers
+			SET sms_fail_count=?, no_sms_at=?, unavailable_reason=?, reserved_at=NULL, reserved_for_outlook_id=NULL, updated_at=?
+			WHERE id=?`, newCount, now, reason, now, id)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE catpool_numbers
+			SET sms_fail_count=?, reserved_at=NULL, reserved_for_outlook_id=NULL, updated_at=?
+			WHERE id=?`, newCount, now, id)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return newCount, nil
+}
+
+func (s *Store) ResetCatPoolNumberSMSFailCount(ctx context.Context, id int64) error {
+	if id <= 0 {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE catpool_numbers SET sms_fail_count=0, updated_at=? WHERE id=?`, time.Now(), id)
+	return err
+}
+
+func (s *Store) SetCatPoolNumberOTP(ctx context.Context, id int64, otp string) error {
+	otp = strings.TrimSpace(otp)
+	if id <= 0 || otp == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE catpool_numbers SET otp=?, updated_at=? WHERE id=?`, otp, time.Now(), id)
+	return err
+}
+
+func (s *Store) UpdateCatPoolNumberStatus(ctx context.Context, id int64, status string) error {
+	now := time.Now()
+	var query string
+	switch strings.TrimSpace(status) {
+	case "available":
+		query = `UPDATE catpool_numbers SET enabled=1, used_at=NULL, used_outlook_account_id=NULL, unavailable_at=NULL, no_sms_at=NULL, sms_fail_count=0, unavailable_reason='', otp='', reserved_at=NULL, reserved_for_outlook_id=NULL, updated_at=? WHERE id=?`
+	case "disabled":
+		query = `UPDATE catpool_numbers SET enabled=0, used_at=NULL, used_outlook_account_id=NULL, unavailable_at=NULL, no_sms_at=NULL, sms_fail_count=0, unavailable_reason='', reserved_at=NULL, reserved_for_outlook_id=NULL, updated_at=? WHERE id=?`
+	case "used":
+		query = `UPDATE catpool_numbers SET enabled=1, used_at=?, unavailable_at=NULL, no_sms_at=NULL, unavailable_reason='', reserved_at=NULL, reserved_for_outlook_id=NULL, updated_at=? WHERE id=?`
+		_, err := s.db.ExecContext(ctx, query, now, now, id)
+		return err
+	case "unavailable":
+		query = `UPDATE catpool_numbers SET enabled=1, used_at=NULL, used_outlook_account_id=NULL, unavailable_at=?, no_sms_at=NULL, unavailable_reason='手动标记不可用', reserved_at=NULL, reserved_for_outlook_id=NULL, updated_at=? WHERE id=?`
+		_, err := s.db.ExecContext(ctx, query, now, now, id)
+		return err
+	case "no_sms":
+		query = `UPDATE catpool_numbers SET enabled=1, used_at=NULL, used_outlook_account_id=NULL, unavailable_at=NULL, no_sms_at=?, sms_fail_count=2, unavailable_reason='收不到短信', reserved_at=NULL, reserved_for_outlook_id=NULL, updated_at=? WHERE id=?`
+		_, err := s.db.ExecContext(ctx, query, now, now, id)
+		return err
+	default:
+		return errors.New("无效状态")
+	}
+	_, err := s.db.ExecContext(ctx, query, now, id)
+	return err
+}
+
+func (s *Store) UpsertCatPoolNumbers(ctx context.Context, deviceID int64, numbers []CatPoolNumber) (int, []string, error) {
+	if deviceID <= 0 {
+		return 0, nil, errors.New("请选择设备")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer tx.Rollback()
+	now := time.Now()
+	count := 0
+	failures := []string{}
+	for _, number := range numbers {
+		phone, slot, country := strings.TrimSpace(number.Phone), normalizeCatPoolStoredSlot(number.Slot), strings.TrimSpace(number.Country)
+		if phone == "" || slot == "" || country == "" {
+			return 0, nil, errors.New("手机号、卡槽和国家不能为空")
+		}
+		var phoneID int64
+		err = tx.QueryRowContext(ctx, `SELECT id FROM catpool_numbers WHERE device_id=? AND phone=? LIMIT 1 FOR UPDATE`, deviceID, phone).Scan(&phoneID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return 0, nil, err
+		}
+		if err == nil {
+			failures = append(failures, phone+"（手机号重复）")
+			continue
+		}
+
+		// 卡槽唯一性只在同一设备内成立；不同设备可以使用相同卡槽编号。
+		var slotID int64
+		var enabled bool
+		var usedAt, unavailableAt sql.NullTime
+		err = tx.QueryRowContext(ctx, `SELECT id, enabled, used_at, unavailable_at FROM catpool_numbers WHERE device_id=? AND slot=? LIMIT 1 FOR UPDATE`, deviceID, slot).Scan(&slotID, &enabled, &usedAt, &unavailableAt)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return 0, nil, err
+		}
+		if err == nil && enabled && !usedAt.Valid && !unavailableAt.Valid {
+			failures = append(failures, slot+"（卡槽已被未使用号码占用）")
+			continue
+		}
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `UPDATE catpool_numbers SET phone=?, country=?, enabled=?, used_at=NULL, used_outlook_account_id=NULL, unavailable_at=NULL, unavailable_reason='', no_sms_at=NULL, sms_fail_count=0, reserved_at=NULL, reserved_for_outlook_id=NULL, updated_at=? WHERE id=?`, phone, country, number.Enabled, now, slotID)
+		} else {
+			_, err = tx.ExecContext(ctx, `INSERT INTO catpool_numbers (device_id, phone, slot, country, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, deviceID, phone, slot, country, number.Enabled, now, now)
+		}
+		if err != nil {
+			return 0, nil, err
+		}
+		count++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, nil, err
+	}
+	return count, failures, nil
+}
+
+func (s *Store) DeleteCatPoolNumber(ctx context.Context, id int64) error {
+	result, err := s.db.ExecContext(ctx, `DELETE FROM catpool_numbers WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if count, err := result.RowsAffected(); err != nil {
+		return err
+	} else if count == 0 {
 		return sql.ErrNoRows
 	}
 	return nil

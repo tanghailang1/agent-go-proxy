@@ -9,7 +9,7 @@
 - Codex：转发到 `https://chatgpt.com/backend-api/codex`（`-target` / `UPSTREAM_BASE_URL`）。
 - Claude：转发到 `https://api.anthropic.com`（`-claude-target` / `CLAUDE_BASE_URL`）。
 
-网页标题为 `AGENT-GO-PROXY`，favicon 使用本机 `/Users/chenxy/Desktop/331.jpg`。
+网页标题为 `AGENT-GO-PROXY`，favicon 内置电光蓝紫渐变科技护盾与 3D 魔方多分辨率彩色图标（支持 SVG 矢量、高分辨率 PNG 与 ICO，自动内嵌二进制防丢失）。
 
 ## 启动方式
 
@@ -92,21 +92,23 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8080 claude
 
 ## 左侧菜单、路由页与链式代理页
 
-Web 页面左侧有侧边栏菜单，八项：
+Web 页面左侧有侧边栏菜单，九项（按路由优先级标注角标 1、2、3）：
 
 - `Dashboard`：原会话列表页（`/`）。
-- `路由`：第三方 API 配置页（`/routes`）。
-- `链式代理`：按顺序组合多个路由的配置页（`/chains`）。
+- `API Key`：管理直连用的 API Key（`/api-keys`，`apikeys_web.go`），带角标 **1**（最高优先级直连）。每条 Key 带 `provider`（openai / xai / gemini）决定命中后走哪家账号池。
+- `链式代理`：按顺序组合多个路由的配置页（`/chains`），带角标 **2**。
+- `路由`：第三方 API 配置页（`/routes`），带角标 **3**。
 - `OPENAI`：通过 Codex Bridge 登录和管理 GPT 账号（`/openai`）。
 - `XAI`：登录和管理 Grok 账号（`/xai`，`xai_web.go`），见「XAI / Grok 接入」。
 - `GEMINI`：登录和管理 Gemini/Antigravity 账号（`/gemini`，`gemini_web.go`），见「GEMINI / Antigravity 接入」。
 - `OUTLOOK`：登录 Outlook 邮箱（顶部按钮手动登录 / 行内按钮自动登录）、管理账号、刷新其 Token、读邮件取验证码（`/outlook`，`outlook_web.go`），见「OUTLOOK 邮箱账号」。行内操作还有「注册 Grok」，见「XAI / Grok 接入」。
-- `API Key`：管理直连用的 API Key（`/api-keys`，`apikeys_web.go`）。每条 Key 带 `provider`（openai / xai / gemini）决定命中后走哪家账号池。
 - `HeroSMS`：接码（`/herosms`，`herosms.go` + `herosms_web.go`），见「HeroSMS 接码」。
 
 各页共用同一套侧边栏，当前页高亮。侧边栏支持收起/展开，状态保存在浏览器 `localStorage.sidebarCollapsed`。
 
-`路由` / `API Key` 两个列表页的每一行都可**整行点击跳转**到该条目的「Token 消耗详情」图表页（跳转地址 `/stats/tokens?dim=route|api_key&id=&name=`）。`OPENAI` 页移除了整行点击跳转防误触，改为**点击邮箱单元格直接跳转到该账号的详情页**（`/openai/accounts/{id}`）。
+`路由` / `API Key` 两个列表页的每一行都可**整行点击跳转**到该条目的「Token 消耗详情」图表页（跳转地址 `/stats/tokens?dim=route|api_key&id=&name=`）。`OPENAI` / `XAI` / `OUTLOOK` / `GEMINI` 页移除了整行点击跳转防误触，改为**点击邮箱单元格直接跳转到该账号的详情页**（`/openai/accounts/{id}` 或对应详情/邮件页）。
+
+`GEMINI` 列表列顺序优化：**名称**、**邮箱**（点击进详情）、**额度**、**Token 过期**、**模型**、**操作**、**Google User ID**、**Auth Mode**、**创建时间**（后移至最后）。
 
 `OPENAI` 列表列顺序优化：复选框、**名称**（提前至最前）、**邮箱**（点击进详情）、额度使用、Token 过期、模型配置、**启用**（提前到操作前）、**操作**、**套餐**（移动到操作后）、**标签、ChatGPT Account ID**、**创建时间**（移至最后）。除账号摘要/额度/Token 过期外，还有「模型配置」列（模型/推理强度/速度下拉）与「拉取模型」按钮，见「GPT 账号模型配置」；右上角有「刷新全部额度」，见「一键刷新全部额度」。
 
@@ -772,6 +774,8 @@ log/YYYY-MM-DD-{model}.log
 - `POST /api/outlook/accounts/{id}/grok-signup`、`GET /api/grok-signup/{id}`、`POST /api/grok-signup/{id}/cancel`：OUTLOOK 页「注册 Grok」任务。
 - `GET /stats/tokens`：Token 消耗详情图表页（`?dim=route|account|api_key|xai_account|gemini_account&id=&name=`）。
 - `GET /api/stats/tokens`：Token 消耗时间序列与按模型拆分 JSON（`?dim=&id=&granularity=day|month|year`）。
+- `GET /catpool`、`GET /api/catpool/devices`、`POST /api/catpool/devices`、`PUT /api/catpool/devices/{id}`、`DELETE /api/catpool/devices/{id}`、`POST /api/catpool/devices/{id}/test`、`GET /api/catpool/devices/{id}/sms`、`POST /api/catpool/devices/{id}/login`、`GET /api/catpool/numbers`、`POST /api/catpool/numbers/import`、`PUT /api/catpool/numbers/{id}/status`、`DELETE /api/catpool/numbers/{id}`：CatPool 设备与卡槽管理、短信读取与手机号状态维护。
+- `POST /api/outlook/accounts/{id}/gpt-login-catpool`：结合 CatPool 卡槽自动登录/注册 GPT 账号。
 - `GET /healthz`：健康检查。
 
 ## 当前技术栈

@@ -522,6 +522,7 @@ func main() {
 	router.Get("/chains", srv.handleChains)
 	router.Get("/api-keys", srv.handleAPIKeysPage)
 	router.Get("/herosms", srv.handleHeroSMS)
+	router.Get("/catpool", srv.handleCatPool)
 	router.Get("/openai", srv.handleOpenAI)
 	router.Get("/openai/accounts/{id}", srv.handleOpenAIAccount)
 	router.Get("/xai", srv.handleXAI)
@@ -529,7 +530,9 @@ func main() {
 	router.Get("/outlook", srv.handleOutlook)
 	router.Get("/conversations/{id}", srv.handleConversationDetail)
 	router.Get("/favicon.ico", srv.handleFavicon)
-	router.Get("/assets/favicon.jpg", srv.handleFavicon)
+	router.Head("/favicon.ico", srv.handleFavicon)
+	router.Get("/assets/*", srv.handleFavicon)
+	router.Head("/assets/*", srv.handleFavicon)
 	router.Get("/api/dashboard", srv.handleAPIDashboard)
 	router.Get("/api/routes", srv.handleAPIRoutesList)
 	router.Post("/api/routes", srv.handleAPIRouteCreate)
@@ -608,6 +611,7 @@ func main() {
 	router.Get("/api/gpt-signup/{id}", func(w http.ResponseWriter, r *http.Request) { srv.gptSignups.handleStatus(w, r) })
 	router.Post("/api/gpt-signup/{id}/cancel", func(w http.ResponseWriter, r *http.Request) { srv.gptSignups.handleCancel(w, r) })
 	router.Post("/api/outlook/accounts/{id}/gpt-login", func(w http.ResponseWriter, r *http.Request) { srv.gptLogins.handleStart(w, r) })
+	router.Post("/api/outlook/accounts/{id}/gpt-login-catpool", func(w http.ResponseWriter, r *http.Request) { srv.gptLogins.handleCatPoolStart(w, r) })
 	router.Get("/api/gpt-login/{id}", func(w http.ResponseWriter, r *http.Request) { srv.gptLogins.handleStatus(w, r) })
 	router.Post("/api/gpt-login/{id}/cancel", func(w http.ResponseWriter, r *http.Request) { srv.gptLogins.handleCancel(w, r) })
 	router.Post("/api/outlook/accounts/{id}/grok-signup", func(w http.ResponseWriter, r *http.Request) { srv.grokSignups.handleStart(w, r) })
@@ -649,6 +653,17 @@ func main() {
 	router.Post("/api/herosms/blacklist", srv.handleAPIHeroSMSBlacklistSave)
 	router.Delete("/api/herosms/blacklist", srv.handleAPIHeroSMSBlacklistDelete)
 	router.Get("/api/herosms/active", srv.handleAPIHeroSMSActive)
+	router.Get("/api/catpool/devices", srv.handleAPICatPoolDevices)
+	router.Post("/api/catpool/devices", srv.handleAPICatPoolDeviceCreate)
+	router.Put("/api/catpool/devices/{id}", srv.handleAPICatPoolDeviceUpdate)
+	router.Delete("/api/catpool/devices/{id}", srv.handleAPICatPoolDeviceDelete)
+	router.Post("/api/catpool/devices/{id}/test", srv.handleAPICatPoolDeviceTest)
+	router.Get("/api/catpool/devices/{id}/sms", srv.handleAPICatPoolDeviceSMS)
+	router.Post("/api/catpool/devices/{id}/login", srv.handleAPICatPoolDeviceLogin)
+	router.Get("/api/catpool/numbers", srv.handleAPICatPoolNumbers)
+	router.Post("/api/catpool/numbers/import", srv.handleAPICatPoolNumbersImport)
+	router.Put("/api/catpool/numbers/{id}/status", srv.handleAPICatPoolNumberStatus)
+	router.Delete("/api/catpool/numbers/{id}", srv.handleAPICatPoolNumberDelete)
 	router.Get("/stats/tokens", srv.handleTokenStatsPage)
 	router.Get("/api/stats/tokens", srv.handleAPITokenStats)
 	router.Post("/api/conversations/{id}/tags", srv.handleAPIConversationTags)
@@ -2112,6 +2127,50 @@ func buildRouteUpstreamURL(baseURL, protocol, rawQuery string) string {
 // 直连转发前剥掉,否则报 400 {"detail":"Unsupported parameter: ..."}。Codex CLI 本身不带这些。
 var codexBackendUnsupportedParams = []string{"max_output_tokens"}
 
+// sanitizeCodexBackendInput 清洗 input 数组中的悬空引用项。
+// 当 store=false 时(ChatGPT Codex 后端强制要求 store=false)，上游不会持久化 response/item。
+// 若客户端历史消息中包含无实体内容(content 与 encrypted_content 均为 null/空)的 reasoning item，
+// 上游 OpenAI 看到带 rs_... 的引用 ID 会在服务端数据库查找，查不到就会返回 404：
+// "Item with id 'rs_...' not found. Items are not persisted when store is set to false. Try again with store set to true, or remove this item from your input."
+// 按照上游官方错误提示中的建议("remove this item from your input")，在转发给后端前过滤掉此类无内容的悬空 reasoning 项。
+func sanitizeCodexBackendInput(raw []byte) []byte {
+	if len(raw) == 0 {
+		return raw
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return raw
+	}
+	filtered := make([]map[string]any, 0, len(items))
+	for _, it := range items {
+		typ, _ := it["type"].(string)
+		if typ == "reasoning" {
+			hasContent := false
+			if c, ok := it["content"]; ok && c != nil {
+				if str, isStr := c.(string); isStr && str != "" {
+					hasContent = true
+				} else if arr, isArr := c.([]any); isArr && len(arr) > 0 {
+					hasContent = true
+				}
+			}
+			if ec, ok := it["encrypted_content"]; ok && ec != nil {
+				if str, isStr := ec.(string); isStr && str != "" {
+					hasContent = true
+				}
+			}
+			if !hasContent {
+				continue
+			}
+		}
+		filtered = append(filtered, it)
+	}
+	out, err := json.Marshal(filtered)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
 // prepareCodexBackendBody 把请求体补成 ChatGPT Codex 后端(/backend-api/codex)能接受的形式。
 // Codex CLI 自带 store/include/stream 等字段,原生 OpenAI SDK 客户端不带,直连时代理据 Bridge 的
 // JSON Schema 默认值补齐缺失字段(客户端已设的保留),并处理后端的两条硬性要求:
@@ -2135,6 +2194,9 @@ func (p *proxyServer) prepareCodexBackendBody(body []byte, overrideModel string)
 		if b, err := json.Marshal(overrideModel); err == nil {
 			obj["model"] = b
 		}
+	}
+	if rawInput, ok := obj["input"]; ok {
+		obj["input"] = sanitizeCodexBackendInput(rawInput)
 	}
 	// 后端硬性要求,强制覆盖(Schema 默认值也是这两个,这里再兜一层保证 Bridge 不可用时也对)。
 	obj["store"] = json.RawMessage("false")
@@ -3040,4 +3102,3 @@ func startTraceCleanupScheduler(store *Store) {
 		}
 	}()
 }
-

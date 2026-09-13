@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,11 +66,12 @@ func (s gptLoginStatus) done() bool {
 }
 
 type gptLoginProcess struct {
-	status    gptLoginStatus
-	cancel    context.CancelFunc
-	driver    *gptDriver
-	bridgeID  string
-	accountID int64 // 发起登录的 outlook_login_tokens.id,封禁时用来打标签
+	status        gptLoginStatus
+	cancel        context.CancelFunc
+	driver        *gptDriver
+	bridgeID      string
+	accountID     int64 // 发起登录的 outlook_login_tokens.id,封禁时用来打标签
+	catPoolNumber *CatPoolNumber
 }
 
 type gptLoginManager struct {
@@ -121,6 +125,43 @@ func (m *gptLoginManager) Start(accountID int64, email string) (gptLoginStatus, 
 		status:    gptLoginStatus{ID: id, Email: email, State: "running", Message: "启动中…", StartedAt: time.Now()},
 		cancel:    cancel,
 		accountID: accountID,
+	}
+	m.all[id] = proc
+	m.wg.Add(1)
+	m.mu.Unlock()
+	go func() {
+		defer m.wg.Done()
+		defer cancel()
+		m.run(ctx, id, accountID, email)
+	}()
+	return proc.status, nil
+}
+
+func (m *gptLoginManager) StartCatPool(accountID int64, email string, number CatPoolNumber) (gptLoginStatus, error) {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return gptLoginStatus{}, errors.New("缺少邮箱")
+	}
+	if m.srv.gptSignups != nil && m.srv.gptSignups.hasRunning() {
+		return gptLoginStatus{}, errStartConflict
+	}
+	m.mu.Lock()
+	if m.running() {
+		m.mu.Unlock()
+		return gptLoginStatus{}, errStartConflict
+	}
+	id, err := randomLoginID()
+	if err != nil {
+		m.mu.Unlock()
+		return gptLoginStatus{}, err
+	}
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), scopedProxyContextKey{}, true))
+	numCopy := number
+	proc := &gptLoginProcess{
+		status:        gptLoginStatus{ID: id, Email: email, State: "running", Message: "启动中…", StartedAt: time.Now()},
+		cancel:        cancel,
+		accountID:     accountID,
+		catPoolNumber: &numCopy,
 	}
 	m.all[id] = proc
 	m.wg.Add(1)
@@ -237,6 +278,28 @@ func (m *gptLoginManager) Close() {
 
 // run 是登录状态机主体。
 func (m *gptLoginManager) run(ctx context.Context, id string, accountID int64, email string) {
+	var activeCatPoolNumber *CatPoolNumber
+	catPoolActuallyUsed := false
+	m.mu.Lock()
+	if proc := m.all[id]; proc != nil && proc.catPoolNumber != nil {
+		copied := *proc.catPoolNumber
+		activeCatPoolNumber = &copied
+	}
+	m.mu.Unlock()
+
+	if activeCatPoolNumber != nil {
+		defer func() {
+			status, ok := m.Status(id)
+			if !ok {
+				return
+			}
+			reallyUsed := status.State == "completed" && catPoolActuallyUsed
+			if err := m.srv.store.FinishCatPoolNumberUse(context.Background(), activeCatPoolNumber.ID, accountID, reallyUsed); err != nil {
+				log.Printf("finish cat-pool number %d: %v", activeCatPoolNumber.ID, err)
+			}
+		}()
+	}
+
 	// 1) 生成 Codex 登录 URL(Bridge 只起 1455 回调,不自己开浏览器)。
 	m.note(id, "生成 Codex 登录链接…")
 	loginStart, err := m.srv.openaiLogins.Start(emailLocalPart(email))
@@ -288,8 +351,17 @@ func (m *gptLoginManager) run(ctx context.Context, id string, accountID int64, e
 
 	// 4) 若还没到 consent,走手机验证。
 	if !strings.Contains(st.URL, "consent") {
-		if err := m.phoneFlow(ctx, id, driver); err != nil {
-			m.finishLoginErr(ctx, id, err)
+		var phoneErr error
+		if activeCatPoolNumber != nil {
+			phoneErr = m.catPoolPhoneFlow(ctx, id, driver, *activeCatPoolNumber)
+			if phoneErr == nil {
+				catPoolActuallyUsed = true
+			}
+		} else {
+			phoneErr = m.phoneFlow(ctx, id, driver)
+		}
+		if phoneErr != nil {
+			m.finishLoginErr(ctx, id, phoneErr)
 			return
 		}
 	}
@@ -1025,4 +1097,242 @@ func (m *gptLoginManager) handleStatus(w http.ResponseWriter, r *http.Request) {
 func (m *gptLoginManager) handleCancel(w http.ResponseWriter, r *http.Request) {
 	m.Cancel(chi.URLParam(r, "id"))
 	writeJSON(w, map[string]any{"ok": true}, nil)
+}
+
+// isWhatsAppSwitchedRedText 严格精准匹配第二张截图中的红字提示：
+// “我们无法向该电话号码发送短信，因此已切换为 WhatsApp。请继续通过 WhatsApp 发送验证码。”
+// 只有命中此红字才标记不可用，其他情况一律不标记。
+func isWhatsAppSwitchedRedText(text string) bool {
+	// 中文提示精准匹配
+	hasNoSMS := strings.Contains(text, "无法向该电话号码发送短信") ||
+		strings.Contains(text, "无法向此电话号码发送短信") ||
+		strings.Contains(text, "无法向该号码发送短信") ||
+		strings.Contains(text, "无法向此号码发送短信") ||
+		strings.Contains(text, "无法向该手机号码发送短信")
+	hasSwitchWA := strings.Contains(text, "切换为 WhatsApp") ||
+		strings.Contains(text, "切换为WhatsApp") ||
+		strings.Contains(text, "切换为 whatsapp") ||
+		strings.Contains(text, "切换为whatsapp")
+
+	if hasNoSMS && hasSwitchWA {
+		return true
+	}
+
+	noSpace := strings.ReplaceAll(text, " ", "")
+	if strings.Contains(noSpace, "无法向该电话号码发送短信，因此已切换为WhatsApp") ||
+		strings.Contains(noSpace, "无法向该电话号码发送短信因此已切换为WhatsApp") ||
+		strings.Contains(noSpace, "无法向此电话号码发送短信，因此已切换为WhatsApp") ||
+		strings.Contains(noSpace, "无法向该号码发送短信，因此已切换为WhatsApp") {
+		return true
+	}
+
+	// 英文对应红字
+	lower := strings.ToLower(text)
+	hasNoSMSEn := strings.Contains(lower, "couldn't send an sms") || strings.Contains(lower, "cannot send sms") || strings.Contains(lower, "unable to send sms")
+	hasSwitchWAEn := strings.Contains(lower, "switched to whatsapp") || strings.Contains(lower, "switch to whatsapp")
+	return hasNoSMSEn && hasSwitchWAEn
+}
+
+// isPhoneTooManyRequestsRedText 严格精准匹配第三张截图中的红字提示：
+// “你请求手机验证的次数过多。请稍后再试。”
+// 命中此红字后将号码标记为已停用，释放卡槽并进入下一个子任务。
+func isPhoneTooManyRequestsRedText(text string) bool {
+	if strings.Contains(text, "请求手机验证的次数过多") ||
+		strings.Contains(text, "请求手机验证次数过多") ||
+		strings.Contains(text, "验证的次数过多") {
+		return true
+	}
+	noSpace := strings.ReplaceAll(text, " ", "")
+	if strings.Contains(noSpace, "你请求手机验证的次数过多") ||
+		strings.Contains(noSpace, "请求手机验证的次数过多") {
+		return true
+	}
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "too many phone verification requests") ||
+		(strings.Contains(lower, "too many") && strings.Contains(lower, "phone verification")) {
+		return true
+	}
+	return false
+}
+
+var errCatPoolSMSUnavailable = errors.New("CatPool手机号无法接收短信")
+
+var gptPhoneCodeRE = regexp.MustCompile(`\b\d{6}\b`)
+var catPoolSlotLetterRE = regexp.MustCompile(`^(\d+)([A-H])$`)
+var catPoolSlotNumericRE = regexp.MustCompile(`^(\d+)\.(\d{1,2})$`)
+
+func normalizeCatPoolSlot(slot string) string {
+	slot = strings.ToUpper(strings.TrimSpace(slot))
+	slot = strings.ReplaceAll(slot, " ", "")
+	slot = strings.ReplaceAll(slot, "\r", "")
+	slot = strings.ReplaceAll(slot, "\n", "")
+	slot = catPoolPrefixStripRE.ReplaceAllString(slot, "")
+	if match := catPoolSlotLetterRE.FindStringSubmatch(slot); len(match) == 3 {
+		prefix, err := strconv.Atoi(match[1])
+		if err == nil {
+			return fmt.Sprintf("%d.%02d", prefix, int(match[2][0]-'A')+1)
+		}
+	}
+	if match := catPoolSlotNumericRE.FindStringSubmatch(slot); len(match) == 3 {
+		prefix, prefixErr := strconv.Atoi(match[1])
+		value, valueErr := strconv.Atoi(match[2])
+		if prefixErr == nil && valueErr == nil && value >= 1 && value <= 8 {
+			return fmt.Sprintf("%d.%02d", prefix, value)
+		}
+	}
+	return slot
+}
+
+// catPoolPhoneFlow 是 HeroSMS 之外的独立单号码流程：只读取指定设备/卡槽，不购买、删除或清空短信。
+func (m *gptLoginManager) catPoolPhoneFlow(ctx context.Context, id string, d *gptDriver, number CatPoolNumber) error {
+	device, err := m.srv.store.GetCatPoolDevice(ctx, number.DeviceID)
+	if err != nil {
+		return fmt.Errorf("读取CatPool失败: %w", err)
+	}
+	device, err = ensureCatPoolDeviceSession(ctx, m.srv.store, device)
+	if err != nil {
+		return fmt.Errorf("检查CatPool登录态失败: %w", err)
+	}
+
+	markUnavailable := func(reason string) error {
+		_ = m.srv.store.MarkCatPoolNumberUnavailable(context.Background(), number.ID, 0, reason)
+		log.Printf("[CatPool] 号码 %s (slot=%s, id=%d) 已精准命中红字标记为不可用: %s", number.Phone, number.Slot, number.ID, reason)
+		return fmt.Errorf("%w: %s", errCatPoolSMSUnavailable, reason)
+	}
+
+	markDisabled := func(reason string) error {
+		_ = m.srv.store.MarkCatPoolNumberDisabled(context.Background(), number.ID, reason)
+		log.Printf("[CatPool] 号码 %s (slot=%s, id=%d) 已精准命中红字标记为已停用: %s", number.Phone, number.Slot, number.ID, reason)
+		return fmt.Errorf("%w: %s", errCatPoolSMSUnavailable, reason)
+	}
+
+	m.note(id, fmt.Sprintf("使用猫池 %s 的卡槽 %s（%s）填写手机号…", device.Name, number.Slot, number.Phone))
+	if !m.setCountryPhone(ctx, d, number.Phone) {
+		return errors.New("无法填写猫池手机号")
+	}
+	sleepCtx(ctx, 800*time.Millisecond)
+	st := m.submitPhone(ctx, d)
+	if reason := gptErrorPageReason(st); reason != "" {
+		return errors.New(reason)
+	}
+
+	// 1) 精准匹配第二张图红字：无法向该号码发送短信已切换为 WhatsApp -> 标记为不可用
+	if isWhatsAppSwitchedRedText(st.Text) {
+		return markUnavailable("我们无法向该电话号码发送短信，因此已切换为 WhatsApp")
+	}
+	// 2) 精准匹配第三张图红字：你请求手机验证的次数过多。请稍后再试。 -> 标记为已停用
+	if isPhoneTooManyRequestsRedText(st.Text) {
+		return markDisabled("你请求手机验证的次数过多，请稍后再试(已停用)")
+	}
+
+	st = d.waitUntil(ctx, func(s gptState) bool {
+		return s.HasCodeInput || strings.Contains(s.URL, "consent") ||
+			isWhatsAppSwitchedRedText(s.Text) || isPhoneTooManyRequestsRedText(s.Text)
+	}, 30*time.Second, time.Second)
+	if strings.Contains(st.URL, "consent") {
+		return nil
+	}
+
+	// 核心：二次确认红字精准匹配
+	if isWhatsAppSwitchedRedText(st.Text) {
+		return markUnavailable("我们无法向该电话号码发送短信，因此已切换为 WhatsApp")
+	}
+	if isPhoneTooManyRequestsRedText(st.Text) {
+		return markDisabled("你请求手机验证的次数过多，请稍后再试(已停用)")
+	}
+
+	if !st.HasCodeInput {
+		// 普通错误，绝不标记不可用！
+		return fmt.Errorf("提交猫池手机号后未进入短信验证码页: %s", limitString(st.Text, 80))
+	}
+
+	m.note(id, fmt.Sprintf("首次读取猫池 %s 卡槽 %s 的 OpenAI 短信验证码…", device.Name, number.Slot))
+	const refreshAttempts = 3
+	for attempt := 0; attempt <= refreshAttempts; attempt++ {
+		if attempt > 0 {
+			m.note(id, fmt.Sprintf("未找到 OpenAI 短信，10 秒后刷新猫池短信列表（%d/%d）…", attempt, refreshAttempts))
+			if !sleepCtx(ctx, 10*time.Second) {
+				return context.Canceled
+			}
+		}
+		messages, readErr := catPoolTestInboxReload(device, attempt > 0)
+		if readErr != nil {
+			log.Printf("[CatPool] 读取卡槽 %s 短信返回错误: %v，尝试强制重新登录设备…", number.Slot, readErr)
+			if refreshedDevice, loginErr := forceLoginCatPoolDeviceSession(context.Background(), m.srv.store, device); loginErr == nil {
+				device = refreshedDevice
+				messages, readErr = catPoolTestInboxReload(device, attempt > 0)
+			} else {
+				log.Printf("[CatPool] 强制重新登录设备失败: %v", loginErr)
+			}
+		}
+		if readErr != nil {
+			log.Printf("[CatPool] 重新登录后读取卡槽 %s 仍失败: %v，稍后下一轮重试", number.Slot, readErr)
+			continue
+		}
+		for _, message := range messages {
+			if normalizeCatPoolSlot(message.Slot) != normalizeCatPoolSlot(number.Slot) {
+				continue
+			}
+			log.Printf("[CatPool] 匹配到卡槽 %s 短信: sender=%q, time=%q, content=%q", number.Slot, message.Sender, message.Received, message.Content)
+			text := strings.ToLower(message.Sender + "\n" + message.Content)
+			if !strings.Contains(text, "openai") && !strings.Contains(text, "chatgpt") {
+				continue
+			}
+			if code := gptPhoneCodeRE.FindString(message.Content); code != "" {
+				_ = m.srv.store.SetCatPoolNumberOTP(context.Background(), number.ID, code)
+				_ = m.srv.store.ResetCatPoolNumberSMSFailCount(context.Background(), number.ID)
+				m.note(id, "已收到猫池短信验证码: "+code+"，正在填写…")
+				m.fillPhoneCode(ctx, d, code)
+				sleepCtx(ctx, 2*time.Second)
+				d.waitUntil(ctx, func(s gptState) bool {
+					return strings.Contains(s.URL, "consent") || !s.HasCodeInput
+				}, 15*time.Second, time.Second)
+				return nil
+			}
+		}
+	}
+	failCount, failErr := m.srv.store.RecordCatPoolNumberSMSFailure(context.Background(), number.ID)
+	if failErr != nil {
+		log.Printf("[CatPool] 记录号码 %s (id=%d) 短信接收失败出错: %v", number.Phone, number.ID, failErr)
+	}
+	if failCount >= 2 {
+		log.Printf("[CatPool] 号码 %s (slot=%s, id=%d) 已连续 %d 次收不到短信，状态已设置为「收不到短信」，后续登录不再使用", number.Phone, number.Slot, number.ID, failCount)
+		return fmt.Errorf("已刷新 %d 次未收到短信（连续第 %d 次未收到），号码状态已自动设为「收不到短信」，后续不再用于登录", refreshAttempts, failCount)
+	}
+	log.Printf("[CatPool] 号码 %s (slot=%s, id=%d) 本次未收到短信（累计连续失败 %d/2 次）", number.Phone, number.Slot, number.ID, failCount)
+	return fmt.Errorf("已刷新 %d 次，仍未在猫池卡槽 %s 找到 OpenAI 短信验证码（累计连续失败 %d/2 次）", refreshAttempts, number.Slot, failCount)
+}
+
+func (m *gptLoginManager) handleCatPoolStart(w http.ResponseWriter, r *http.Request) {
+	accountID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || accountID <= 0 {
+		http.Error(w, "bad account id", http.StatusBadRequest)
+		return
+	}
+	account, err := m.srv.store.GetOutlookAccountByID(r.Context(), accountID)
+	if err != nil {
+		http.Error(w, "账号不存在", http.StatusNotFound)
+		return
+	}
+	number, err := m.srv.store.ClaimUnusedCatPoolNumber(r.Context(), account.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "没有可用的 CatPool 手机号（需要已启用、未使用且设备登录未过期）", http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	status, err := m.StartCatPool(account.ID, account.Email, number)
+	if errors.Is(err, errStartConflict) {
+		_ = m.srv.store.FinishCatPoolNumberUse(r.Context(), number.ID, account.ID, false)
+		http.Error(w, "已有注册/登录任务在进行中", http.StatusConflict)
+		return
+	}
+	if err != nil {
+		_ = m.srv.store.FinishCatPoolNumberUse(r.Context(), number.ID, account.ID, false)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, status, nil)
 }

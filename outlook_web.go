@@ -323,34 +323,40 @@ const outlookHTML = `
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OUTLOOK 账号 · AGENT-GO-PROXY</title>
-  <link rel="icon" type="image/jpeg" href="/assets/favicon.jpg">
+  <title>AGENT-GO-PROXY</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg?v=20260912">
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png?v=20260912">
+  <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16.png?v=20260912">
+  <link rel="icon" type="image/png" href="/assets/favicon.png?v=20260912">
+  <link rel="shortcut icon" href="/favicon.ico?v=20260912">
   <style>
     :root{--bg:#f6f7fb;--panel:#fff;--line:#dfe5ee;--text:#20242c;--muted:#6f7787;--blue:#2f6fed;--green:#139a55;--red:#c94040;--purple:#6750d8}
     *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}.app{display:flex;min-height:100vh}
-    .sidebar{width:208px;flex-shrink:0;background:#fff;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;align-self:flex-start;height:100vh;transition:width .16s ease,padding .16s ease}.sidebar .brand-row{display:flex;align-items:center;gap:8px;padding:6px 2px 18px 10px}.sidebar .brand{font-size:13px;font-weight:700;color:var(--muted);letter-spacing:.06em;flex:1;white-space:nowrap;overflow:hidden}.sidebar-toggle{width:30px;height:30px;padding:0;border-radius:7px;border:1px solid var(--line);background:#fff;color:#667284;font-weight:800}.app.sidebar-collapsed .sidebar{width:58px;padding-left:10px;padding-right:10px}.app.sidebar-collapsed .brand{display:none}.app.sidebar-collapsed .nav-item{padding:10px 0;text-align:center;font-size:0}.app.sidebar-collapsed .nav-item::first-letter{font-size:15px}.app.sidebar-collapsed .sidebar-toggle{transform:rotate(180deg)}
-    .nav-item{display:block;padding:10px 12px;border-radius:8px;color:var(--text);font-weight:500;margin-bottom:4px;text-decoration:none}.nav-item:hover{background:#eef2fa}.nav-item.active{background:#eaf1ff;color:var(--blue);font-weight:600}
-    .nav-prio{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;font-size:10px;line-height:1;margin-left:6px;border-radius:999px;background:#eef1f6;color:#6b7280;font-weight:700;vertical-align:1px}
+    .sidebar{width:fit-content;min-width:220px;flex-shrink:0;background:#fff;border-right:1px solid var(--line);padding:20px 14px;position:sticky;top:0;align-self:flex-start;height:100vh;transition:width .16s ease,padding .16s ease}
+    .sidebar .brand-row,.brand-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0 16px 2px}
+    .sidebar .brand,.brand{display:flex;align-items:center;gap:7px;text-decoration:none;flex-shrink:0}
+    .brand-logo{width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,#2563eb,#7c3aed);display:inline-flex;align-items:center;justify-content:center;box-shadow:0 2px 5px rgba(37,99,235,.25);flex-shrink:0}
+    .brand-logo svg{width:13px;height:13px;display:block}
+    .brand-text{font-size:12.5px;font-weight:800;color:#0f172a;letter-spacing:.04em;white-space:nowrap;font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Inter","Helvetica Neue",sans-serif;flex-shrink:0}
+    .brand-sub{color:#2563eb;font-weight:850}
+    .sidebar-toggle{width:26px;height:26px;padding:0;border-radius:6px;border:1px solid var(--line);background:#fff;color:#667284;font-size:15px;font-weight:700;cursor:pointer;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center}
+    .app.sidebar-collapsed .sidebar{width:58px !important;min-width:58px;max-width:58px;padding-left:10px;padding-right:10px}.app.sidebar-collapsed .brand{display:none}.app.sidebar-collapsed .nav-text,.app.sidebar-collapsed .nav-prio{display:none}.app.sidebar-collapsed .nav-item{padding:9px 0;justify-content:center}.app.sidebar-collapsed .sidebar-toggle{transform:rotate(180deg)}
+    .nav-item{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:8px;color:var(--text);font-weight:500;margin-bottom:4px;text-decoration:none;transition:background .15s}
+    .nav-item:hover{background:#eef2fa}
+    .nav-item.active{background:#eaf1ff;color:var(--blue);font-weight:600}
+    .nav-icon{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;flex-shrink:0}
+    .nav-icon svg{width:100%;height:100%;display:block}
+    .nav-text{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .nav-prio{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;font-size:10px;line-height:1;margin-left:auto;border-radius:999px;background:#eef1f6;color:#6b7280;font-weight:700}
     .nav-item.active .nav-prio{background:#dbe8ff;color:var(--blue)}
-    .app.sidebar-collapsed .nav-prio{display:none}
-    .page{flex:1;min-width:0;padding:22px 28px 56px}.top{display:flex;align-items:center;flex-wrap:wrap;gap:16px}.top h1{font-size:18px;font-weight:600;margin:0;flex:1}button{height:42px;border:1px solid var(--line);border-radius:7px;background:#fff;padding:0 14px;font:inherit;color:var(--text);cursor:pointer;transition:transform .06s ease,box-shadow .12s ease,background .12s ease}
-    button:hover:not(:disabled){background:#f3f6fc}button:active:not(:disabled){transform:translateY(1px) scale(.985);box-shadow:inset 0 2px 7px rgba(20,30,50,.16)}button:disabled{opacity:.6;cursor:not-allowed}
-    button.busy::before{content:'';display:inline-block;width:11px;height:11px;margin-right:7px;vertical-align:-1px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.panel{margin-top:18px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 3px rgba(20,30,50,.05);overflow-x:auto}
-    table{width:100%;min-width:1460px;border-collapse:collapse}
-    th,td{padding:14px 18px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle;white-space:nowrap}
-    th{font-size:12px;color:#606a7a;font-weight:600;background:#fbfcfe}
-    tbody tr:last-child td{border-bottom:0}
+    .page{flex:1;min-width:0;padding:22px 28px 56px}.top{display:flex;align-items:center;flex-wrap:wrap;gap:16px}.top h1{font-size:18px;font-weight:600;margin:0;flex:1}
+    .top-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+    button,input{height:42px;border:1px solid var(--line);border-radius:7px;background:#fff;padding:0 14px;font:inherit;color:var(--text)}button{cursor:pointer;transition:transform .06s ease,box-shadow .12s ease,background .12s ease}button:active:not(:disabled){transform:translateY(1px) scale(.985);box-shadow:inset 0 2px 7px rgba(20,30,50,.16)}button:disabled{opacity:.6;cursor:not-allowed}
+    button.busy::before{content:'';display:inline-block;width:11px;height:11px;margin-right:7px;vertical-align:-1px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+    .btn-primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}.btn-primary:hover{background:#265fd0}
+    .panel{margin-top:18px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 3px rgba(20,30,50,.05);overflow-x:auto}
+    table{width:100%;min-width:1420px;border-collapse:collapse}th,td{padding:14px 16px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle;white-space:nowrap}tbody tr:last-child td{border-bottom:0}th{font-size:12px;color:#606a7a;font-weight:600;background:#fbfcfe}
     tbody tr:hover{background:#fafcff}
-    .notice{margin-top:12px;color:var(--muted)}
-    .account-link{display:block;text-decoration:none;color:inherit}
-    .account-link .email{font-weight:600;color:var(--blue)}
-    .account-link:hover .email{text-decoration:underline;color:#1e52b7}
-    .sub{font-size:12px;color:var(--muted)}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#526074}
-    .pill{display:inline-block;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:600}.st-ok{color:var(--green);background:#e9f7ef;border:1px solid #bfe6cf}.st-bad{color:var(--red);background:#fdecec;border:1px solid #f2c2c2}.st-none{color:var(--muted);background:#eef1f6;border:1px solid #e0e5ee}
-    .gpt-yes{color:var(--green);background:#e9f7ef;border:1px solid #bfe6cf}.gpt-no{color:var(--muted);background:#eef1f6;border:1px solid #e0e5ee}
-    .proto-badge{display:inline-block;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:600}.proto-owa{color:#6f7787;background:#eef1f6;border:1px solid #e0e5ee}.proto-imap{color:#8a5a00;background:#fdf3e2;border:1px solid #f0d9ac}.proto-graph{color:#2f6fed;background:#eaf1ff;border:1px solid #c6d8fb}
-    .token-ok{color:#137a4d}.token-warn{color:#b06d12;font-weight:600}.token-bad{color:var(--red);font-weight:600}.small{font-size:12px;color:var(--muted)}
-    /* 操作列: 按钮自适应横向流动排布, 避免在宽屏下多行堆叠过高 */
     td.actions{min-width:320px;white-space:normal}
     .act-grid{display:flex;flex-wrap:wrap;gap:6px;max-width:360px}
     .act-grid>button{display:inline-flex;align-items:center;justify-content:center;height:30px;margin:0;padding:0 10px;font-size:12px;white-space:nowrap;border-radius:6px;width:auto}
@@ -359,7 +365,7 @@ const outlookHTML = `
     .logout-btn{color:#a5650f;border-color:#e6cfa0;background:#fff9ef}.logout-btn:hover{background:#fdf1dc}
     .send-btn{color:#b06d12;border-color:#f0d9ab;background:#fffaf0}.send-btn:hover:not(:disabled){background:#fff4e2}
     .signup-btn{color:#0f8548;border-color:#bfe6cf;background:#f1fbf5}.signup-btn:hover:not(:disabled){background:#e6f7ee}
-    .gptlogin-btn{color:#5a4bc4;border-color:#cfc7f2;background:#f6f4ff}.gptlogin-btn:hover:not(:disabled){background:#efeaff}
+    .gptlogin-btn{color:#5a4bc4;border-color:#cfc7f2;background:#f6f4ff}.gptlogin-btn:hover:not(:disabled){background:#efeaff}.gptcatpool-btn{color:#087f8c;border-color:#a9dfe2;background:#effcfc}.gptcatpool-btn:hover:not(:disabled){background:#e0f8f8}
     .tag-btn{height:auto;max-width:92px;padding:3px 9px;border-radius:6px;border:1px solid #d8e0eb;background:#f7f9fc;color:#526074;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:none;font-size:13px;font-weight:600}
     .tag-btn:hover{background:#eef2fa;border-color:#c7d3e4;color:#334155}
     .empty{padding:28px;color:var(--muted);text-align:center}
@@ -370,7 +376,8 @@ const outlookHTML = `
     .modal.send-modal{width:560px}.field textarea{width:100%;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:7px;resize:vertical;min-height:120px}
     .modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:6px}
     .login-box{display:none;padding:16px 20px;border-bottom:1px solid var(--line);background:#f8fbff}.login-box.show{display:block}
-    .count-badge{margin-left:10px;font-size:13px;font-weight:600;color:var(--muted);background:#eef1f6;border-radius:999px;padding:3px 11px;vertical-align:2px}
+    .count-badge{margin-left:10px;font-size:13px;font-weight:600;color:var(--muted);background:#eef1f6;border-radius:999px;padding:3px 11px;vertical-align:2px;display:inline-flex;align-items:center;white-space:nowrap}
+    .count-badge:empty{display:none}
     .count-badge .cnt-ok{color:var(--green)}.count-badge .cnt-bad{color:var(--red)}.count-badge .cnt-sep{color:#c2c8d4;margin:0 7px}
     .master-toggle{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--muted)}
     .switch{display:inline-flex;align-items:center;justify-content:center;min-width:52px;height:30px;padding:0 14px;border-radius:16px;border:1px solid var(--line);background:#fff;color:var(--muted);font-weight:700;font-size:12px;cursor:pointer}
@@ -383,6 +390,19 @@ const outlookHTML = `
     .batch-login-btn{color:#5a4bc4;border-color:#cfc7f2;background:#f6f4ff;font-weight:600}.batch-login-btn:hover:not(:disabled){background:#efeaff}.batch-grok-login-btn{color:#5a4bc4;border-color:#cfc7f2;background:#f6f4ff;font-weight:600}.batch-grok-login-btn:hover:not(:disabled){background:#efeaff}
     .batch-delete-btn{color:var(--red);border-color:#f0b3b3;background:#fff6f6;font-weight:600}.batch-delete-btn:hover:not(:disabled){background:#fff1f1}
     .batch-outlook-login-btn{color:#0f8548;border-color:#bfe6cf;background:#f1fbf5;font-weight:600}.batch-outlook-login-btn:hover:not(:disabled){background:#e6f7ee}
+    /* 概览统计条 */
+    .stats-summary{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:10px 16px;background:#fbfcfe;border-bottom:1px solid var(--line);font-size:13px}
+    .stats-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .stats-label{font-weight:700;color:#475569;font-size:12px;margin-right:2px}
+    .stats-pill{display:inline-flex;align-items:center;padding:3px 10px;border-radius:6px;font-size:12px;user-select:none;transition:all .15s ease}
+    .stats-pill.clickable{cursor:pointer}
+    .stats-pill.clickable:hover{filter:brightness(.95);transform:translateY(-1px);box-shadow:0 1px 3px rgba(0,0,0,.08)}
+    .stats-pill b{margin:0 2px;font-weight:700}
+    .stats-pill-blue{color:#0369a1;background:#e0f2fe;border:1px solid #bae6fd}
+    .stats-pill-yellow{color:#92400e;background:#fef3c7;border:1px solid #fde68a}
+    .stats-pill-green{color:#15803d;background:#dcfce7;border:1px solid #bbf7d0}
+    .stats-pill-gray{color:#64748b;background:#f1f5f9;border:1px solid #e2e8f0}
+    .stats-divider{width:1px;height:18px;background:#cbd5e1;margin:0 4px}
     /* 过滤栏 */
     .filter-bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--line)}
     .filter-bar .fi{display:flex;align-items:center;gap:6px}
@@ -403,21 +423,22 @@ const outlookHTML = `
 <body>
 <div class="app">
   <aside class="sidebar">
-    <div class="brand-row"><div class="brand">AGENT-GO-PROXY</div><button class="sidebar-toggle" id="sidebar-toggle" type="button" title="收起/展开侧栏">‹</button></div>
+    <div class="brand-row"><div class="brand"><span class="brand-logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5Z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg></span><span class="brand-text">AGENT<span class="brand-sub">-GO-</span>PROXY</span></div><button class="sidebar-toggle" id="sidebar-toggle" type="button" title="收起/展开侧栏">‹</button></div>
     <nav>
-      <a class="nav-item" href="/">Dashboard</a>
-      <a class="nav-item" href="/api-keys">API Key<span class="nav-prio">1</span></a>
-      <a class="nav-item" href="/chains">链式代理<span class="nav-prio">2</span></a>
-      <a class="nav-item" href="/routes">路由<span class="nav-prio">3</span></a>
-      <a class="nav-item" href="/openai">OPENAI</a>
-      <a class="nav-item" href="/xai">XAI</a>
-      <a class="nav-item" href="/gemini">GEMINI</a>
-      <a class="nav-item active" href="/outlook">OUTLOOK</a>
-      <a class="nav-item" href="/herosms">HeroSMS</a>
+      <a class="nav-item" href="/"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="5" x="14" y="3" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="9" x="14" y="12" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="5" x="3" y="16" rx="1" fill="#2563eb" fill-opacity="0.16"/></svg></span><span class="nav-text">Dashboard</span></a>
+      <a class="nav-item" href="/api-keys"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5" fill="#f59e0b" fill-opacity="0.16"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3"/></svg></span><span class="nav-text">API Key</span></a>
+      <a class="nav-item" href="/chains"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#0891b2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/></svg></span><span class="nav-text">链式代理</span></a>
+      <a class="nav-item" href="/routes"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#7c3aed" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3" fill="#7c3aed" fill-opacity="0.16"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3" fill="#7c3aed" fill-opacity="0.16"/></svg></span><span class="nav-text">路由</span></a>
+      <a class="nav-item" href="/openai"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="currentColor" style="color:#10a37f"><path fill-rule="evenodd" clip-rule="evenodd" d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.8956zm16.0993 3.8558L12.5973 8.3829l2.02-1.1638a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.4018-.6813zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.407 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"/></svg></span><span class="nav-text">GPT</span></a>
+      <a class="nav-item" href="/xai"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="currentColor" style="color:#000"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg></span><span class="nav-text">XAI</span></a>
+      <a class="nav-item" href="/gemini"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none"><defs><linearGradient id="geminiNavGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#1ba1e3"/><stop offset="45%" stop-color="#5b7cf6"/><stop offset="100%" stop-color="#9b51e0"/></linearGradient></defs><path fill="url(#geminiNavGrad)" d="M10.5 22C10.5 15.65 5.35 10.5-1 10.5C5.35 10.5 10.5 5.35 10.5-1C10.5 5.35 15.65 10.5 22 10.5C15.65 10.5 10.5 15.65 10.5 22Z" transform="matrix(0.85 0 0 0.85 2 2)"/><path fill="#5b7cf6" opacity="0.85" d="M19 8C19 5.8 17.2 4 15 4C17.2 4 19 2.2 19 0C19 2.2 20.8 4 23 4C20.8 4 19 5.8 19 8Z" transform="matrix(0.7 0 0 0.7 5.5 0.5)"/></svg></span><span class="nav-text">GEMINI</span></a>
+      <a class="nav-item active" href="/outlook"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#0078d4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg></span><span class="nav-text">OUTLOOK</span></a>
+      <a class="nav-item" href="/herosms"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#e056fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/><path d="M9 7h6"/><path d="M9 11h6"/></svg></span><span class="nav-text">HeroSMS</span></a>
+<a class="nav-item" href="/catpool"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h7l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a3 3 0 0 1 3-3Z" fill="#dbeafe" stroke="#2563eb" stroke-width="1.8"/><path d="M15 3v4h4" stroke="#2563eb" stroke-width="1.8"/><rect x="8" y="11" width="8" height="6" rx="1" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/><path d="M10 13h4M10 15h4" stroke="#0d9488" stroke-width="1.3"/></svg></span><span class="nav-text">CatPool</span></a>
     </nav>
   </aside>
   <main class="page">
-    <div class="top"><h1>OUTLOOK · 已登录账号<span class="count-badge" id="account-count"></span></h1><span class="master-toggle" title="每 10 分钟自动刷新一次全部账号的 token,让登录态在过期前被续上">定时刷新<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><button class="btn-primary" id="login-btn" type="button">+ 登录账号</button><button id="add-btn" type="button">+ 新增账号</button><button id="import-btn" type="button" title="粘贴 邮箱----密码----client_id----refresh_token 批量导入 IMAP/Graph 账号">批量导入</button><button id="refresh-all-btn" type="button" title="逐个刷新所有有 token 的账号(后台异步执行)">刷新全部 Token</button><button class="batch-outlook-login-btn" id="batch-outlook-login-btn" type="button" title="对下方勾选、且保存了密码的账号,按顺序逐个自动登录 Outlook" disabled>登录OUTLOOK</button><button class="batch-signup-btn" id="batch-signup-btn" type="button" title="对下方勾选的账号,按顺序逐个自动注册 GPT" disabled>注册GPT</button><button class="batch-signup-btn" id="batch-grok-signup-btn" type="button" title="对下方勾选、且未注册 Grok 的账号,按顺序逐个自动注册 Grok" disabled>注册Grok</button><button class="batch-login-btn" id="batch-login-btn" type="button" title="对下方勾选的账号,按顺序逐个登录 GPT (Codex)" disabled>登录GPT</button><button class="batch-delete-btn" id="batch-delete-btn" type="button" title="删除下方勾选的账号(含 token 与 cookie)" disabled>批量删除</button></div>
+    <div class="top"><h1>OUTLOOK · 已登录账号<span class="count-badge" id="account-count"></span></h1><span class="master-toggle" title="每 10 分钟自动刷新一次全部账号的 token,让登录态在过期前被续上">定时刷新<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><button class="btn-primary" id="login-btn" type="button">+ 登录OUTLOOK</button><button id="add-btn" type="button">+ 新增OUTLOOK</button><button id="import-btn" type="button" title="粘贴 邮箱----密码----client_id----refresh_token 批量导入 IMAP/Graph 账号">批量导入OUTLOOK</button><button id="refresh-all-btn" type="button" title="逐个刷新所有有 token 的账号(后台异步执行)">刷新全部 Token</button><button class="batch-outlook-login-btn" id="batch-outlook-login-btn" type="button" title="对下方勾选、且保存了密码的账号,按顺序逐个自动登录 Outlook" disabled>登录OUTLOOK</button><button class="batch-signup-btn" id="batch-signup-btn" type="button" title="对下方勾选的账号,按顺序逐个自动注册 GPT" disabled>注册GPT</button><button class="batch-login-btn" id="batch-login-btn" type="button" title="对下方勾选、且尚未登录 GPT 的账号，按顺序逐个登录 GPT (Codex)" disabled>登录GPT</button><button class="gptcatpool-btn" id="batch-catpool-login-btn" type="button" title="对下方勾选、且尚未登录 GPT 的账号，按顺序逐个使用未使用的猫池号码登录" disabled>登录GPT(CatPool)</button><button class="batch-signup-btn" id="batch-grok-signup-btn" type="button" title="对下方勾选、且未注册 Grok 的账号,按顺序逐个自动注册 Grok" disabled>注册Grok</button><button class="batch-grok-login-btn" id="batch-grok-login-btn" type="button" title="对下方勾选、且保存了密码的账号,按顺序逐个自动登录 Grok/xAI" disabled>登录Grok</button><button class="batch-delete-btn" id="batch-delete-btn" type="button" title="删除下方勾选的账号(含 token 与 cookie)" disabled>批量删除</button></div>
     <div class="notice">点「+ 登录账号」会弹出一个独立 profile 的 Chrome 窗口，你手动登录完成后自动抓取 cookie 与 token 入库（不会用你日常的 Chrome，也不会碰它的 cookie）。数据存在 <span class="mono">outlook_login_tokens</span> 表，与 outlook-login-automation skill 共用。点「刷新 Token」用库里 cookie 走 authorize?prompt=none 静默流程同时刷新 access / refresh token，无需重新登录。</div>
     <section class="panel">
       <div class="login-box" id="login-box">
@@ -429,6 +450,23 @@ const outlookHTML = `
         <div class="login-title" id="gpt-title">GPT 任务</div>
         <div class="small login-detail" id="gpt-status"></div>
         <div class="modal-actions"><button id="gpt-cancel" type="button">取消任务</button></div>
+      </div>
+      <div class="stats-summary" id="stats-summary">
+        <div class="stats-group">
+          <span class="stats-label">GPT 账号：</span>
+          <span class="stats-pill stats-pill-blue clickable" id="st-gpt-login-btn" title="点击筛选：已登录进 GPT/Codex 账号池的账号">已登录GPT（<b id="st-gpt-login">0</b> 个）</span>
+          <span class="stats-pill stats-pill-yellow clickable" id="st-gpt-pending-btn" title="点击筛选：已注册 GPT 但尚未登录 GPT 的账号">已注册待登录（<b id="st-gpt-pending">0</b> 个）</span>
+          <span class="stats-pill stats-pill-green clickable" id="st-gpt-reg-btn" title="点击筛选：已完成注册的 GPT 账号总数">已注册总数（<b id="st-gpt-reg">0</b> 个）</span>
+          <span class="stats-pill stats-pill-gray clickable" id="st-gpt-unreg-btn" title="点击筛选：未注册 GPT 的账号">未注册（<b id="st-gpt-unreg">0</b> 个）</span>
+        </div>
+        <div class="stats-divider"></div>
+        <div class="stats-group">
+          <span class="stats-label">Grok 账号：</span>
+          <span class="stats-pill stats-pill-blue clickable" id="st-grok-login-btn" title="点击筛选：已登录进 XAI 账号池的账号">已登录Grok（<b id="st-grok-login">0</b> 个）</span>
+          <span class="stats-pill stats-pill-yellow clickable" id="st-grok-pending-btn" title="点击筛选：已注册 Grok 但尚未登录的账号">已注册待登录（<b id="st-grok-pending">0</b> 个）</span>
+          <span class="stats-pill stats-pill-green clickable" id="st-grok-reg-btn" title="点击筛选：已完成注册的 Grok 账号总数">已注册总数（<b id="st-grok-reg">0</b> 个）</span>
+          <span class="stats-pill stats-pill-gray clickable" id="st-grok-unreg-btn" title="点击筛选：未注册 Grok 的账号">未注册（<b id="st-grok-unreg">0</b> 个）</span>
+        </div>
       </div>
       <div class="filter-bar">
         <div class="fi"><label for="filter-email">邮箱</label><input id="filter-email" type="text" placeholder="包含关键字" autocomplete="off"></div>
@@ -532,7 +570,7 @@ function statusPill(item){
 let allAccounts=[];            // 当前完整列表(后端顺序)
 let viewAccounts=[];           // 过滤后的列表(分页/渲染都基于它)
 let currentPage=1;            // 1 基页码
-let pageSize=10;             // 每页条数
+let pageSize=50;             // 每页条数
 let batchRunning=false;       // 批量任务进行中(禁用单账号/批量按钮,避免并发)
 const selectedIds=new Set();  // 已勾选账号 id(字符串),仅当前页有效:翻页/改每页条数即清空
 // 过滤条件:标签(子串)/注册GPT/登录GPT/注册Grok/登录Grok/刷新状态等,由过滤栏控件驱动。
@@ -577,11 +615,12 @@ function currentPageIds(){const start=(currentPage-1)*pageSize;return viewAccoun
 function selectedWithPassword(){return selectedInOrder().filter(id=>{const a=allAccounts.find(x=>String(x.id)===String(id));return a&&a.has_password})}
 function updateBatchButtons(){
   const n=selectedInOrder().length,running=batchRunning||!!gptId||!!grokId||!!grokLoginId||!!currentLoginId;
-  const su=document.getElementById('batch-signup-btn'),gsu=document.getElementById('batch-grok-signup-btn'),gl=document.getElementById('batch-grok-login-btn'),lg=document.getElementById('batch-login-btn'),ol=document.getElementById('batch-outlook-login-btn');
+  const su=document.getElementById('batch-signup-btn'),gsu=document.getElementById('batch-grok-signup-btn'),gl=document.getElementById('batch-grok-login-btn'),lg=document.getElementById('batch-login-btn'),cl=document.getElementById('batch-catpool-login-btn'),ol=document.getElementById('batch-outlook-login-btn');
   if(su){su.textContent='注册GPT'+(n?'（'+n+'）':'');su.disabled=running||!n}
   if(gsu){const gn=selectedInOrder().filter(id=>{const a=allAccounts.find(x=>String(x.id)===String(id));return a&&!isGrokRegistered(a)}).length;gsu.textContent='注册Grok'+(gn?'（'+gn+'）':'');gsu.disabled=running||!gn}
   if(gl){const gm=selectedWithPassword().length;gl.textContent='登录Grok'+(gm?'（'+gm+'）':'');gl.disabled=running||!gm}
   if(lg){lg.textContent='登录GPT'+(n?'（'+n+'）':'');lg.disabled=running||!n}
+  if(cl){cl.textContent='登录GPT(CatPool)'+(n?'（'+n+'）':'');cl.disabled=running||!n}
   if(ol){const m=selectedWithPassword().length;ol.textContent='登录OUTLOOK'+(m?'（'+m+'）':'');ol.disabled=running||!m}
   const del=document.getElementById('batch-delete-btn');
   if(del){del.textContent='批量删除'+(n?'（'+n+'）':'');del.disabled=running||!n}
@@ -611,7 +650,8 @@ function rowHtml(item){
       '<button class="send-btn" data-send-id="'+item.id+'" data-email="'+esc(item.email||'')+'" type="button"'+(item.access_token_len?' title="用这个邮箱发一封邮件"':' disabled title="没有 access token，先登录或刷新 Token"')+'>发邮件</button>'+
       ((item.registered_gpt_account||item.has_codex_account||item.has_gpt_account)?'':'<button class="signup-btn" data-signup-id="'+item.id+'" type="button" title="用这个邮箱自动注册 ChatGPT 账号(CDP 自动化)">注册GPT</button>')+
       (isGrokRegistered(item)?'':'<button class="grok-signup-btn signup-btn" data-grok-signup-id="'+item.id+'" type="button" title="用这个邮箱自动注册 Grok 账号">注册Grok</button>')+
-      '<button class="gptlogin-btn" data-gptlogin-id="'+item.id+'" type="button" title="把这个邮箱的 GPT 账号登进 Codex(含手机验证)">登录GPT</button>'+
+      (isGptLoginYes(item)?'':'<button class="gptlogin-btn" data-gptlogin-id="'+item.id+'" type="button" title="把这个邮箱的 GPT 账号登进 Codex(含 HeroSMS 手机验证)">登录GPT</button>'+
+      '<button class="gptcatpool-btn" data-gptcatpool-id="'+item.id+'" type="button" title="使用未使用的猫池号码登录 GPT；仅读取该卡槽短信">登录GPT(CatPool)</button>')+
       '<button class="refresh-btn" data-refresh-id="'+item.id+'" type="button" title="刷新 access + refresh token">刷新 Token</button>'+
       ((item.access_token_len||item.cookie_count)?'<button class="logout-btn" data-logout-id="'+item.id+'" type="button" title="登出：清掉 token 与会话 cookie，之后可重新点「登录」">登出</button>':'')+
       '<button class="edit-btn" data-edit-id="'+item.id+'" type="button" title="修改邮箱/密码">修改</button>'+
@@ -622,7 +662,31 @@ function rowHtml(item){
     '<td class="sub">'+esc(fmtTime(item.created_at))+'</td>'+
     '</tr>';
 }
+function updateStatsSummary(){
+  const list=allAccounts||[];
+  const gptReg=list.filter(isGptYes).length;
+  const gptLogin=list.filter(isGptLoginYes).length;
+  const gptPending=list.filter(a=>isGptYes(a)&&!isGptLoginYes(a)).length;
+  const gptUnreg=list.length-gptReg;
+
+  const grokReg=list.filter(isGrokRegistered).length;
+  const grokLogin=list.filter(isGrokLoginYes).length;
+  const grokPending=list.filter(a=>isGrokRegistered(a)&&!isGrokLoginYes(a)).length;
+  const grokUnreg=list.length-grokReg;
+
+  const setT=(id,v)=>{const e=document.getElementById(id);if(e)e.textContent=v};
+  setT('st-gpt-login', gptLogin);
+  setT('st-gpt-pending', gptPending);
+  setT('st-gpt-reg', gptReg);
+  setT('st-gpt-unreg', gptUnreg);
+
+  setT('st-grok-login', grokLogin);
+  setT('st-grok-pending', grokPending);
+  setT('st-grok-reg', grokReg);
+  setT('st-grok-unreg', grokUnreg);
+}
 function renderPage(){
+  updateStatsSummary();
   viewAccounts=applyFilters(allAccounts);
   const total=viewAccounts.length;
   const maxPage=Math.max(1,Math.ceil(total/pageSize));
@@ -958,10 +1022,10 @@ const gptBox=document.getElementById('gpt-box');
 let gptTimer=null,gptId=null,gptKind=null;
 function showGptBox(title,detail){document.getElementById('gpt-title').textContent=title;document.getElementById('gpt-status').textContent=detail||'';gptBox.classList.add('show')}
 function hideGptBox(){gptBox.classList.remove('show')}
-const GPT_LABEL={signup:'注册 GPT',login:'登录 GPT'};
+const GPT_LABEL={signup:'注册 GPT',login:'登录 GPT',catpool:'登录GPT(CatPool)'};
 const GPT_DONE={completed:'完成',failed:'失败',human_verification:'需人工(人机验证)',cancelled:'已取消'};
 async function startGptTask(kind,id){
-  const url=kind==='signup'?('/api/outlook/accounts/'+id+'/gpt-signup'):('/api/outlook/accounts/'+id+'/gpt-login');
+  const url=kind==='signup'?('/api/outlook/accounts/'+id+'/gpt-signup'):(kind==='catpool'?('/api/outlook/accounts/'+id+'/gpt-login-catpool'):('/api/outlook/accounts/'+id+'/gpt-login'));
   const rsp=await fetch(url,{method:'POST'});
   if(!rsp.ok)throw new Error(await rsp.text());
   const st=await rsp.json();
@@ -987,15 +1051,22 @@ function pollGpt(){
   },1500);
 }
 document.getElementById('account-rows').addEventListener('click',async event=>{
-  const s=event.target.closest('.signup-btn:not(.grok-signup-btn)'),l=event.target.closest('.gptlogin-btn:not(.groklogin-btn)');
-  const btn=s||l;if(!btn||btn.disabled)return;
+  const s=event.target.closest('.signup-btn:not(.grok-signup-btn)'),l=event.target.closest('.gptlogin-btn:not(.groklogin-btn)'),c=event.target.closest('.gptcatpool-btn');
+  const btn=s||l||c;if(!btn||btn.disabled)return;
   if(gptId||grokId||grokLoginId||batchRunning){alert('已有注册/登录任务在进行中，先等它结束。');return}
   const label=btn.textContent;btn.disabled=true;btn.classList.add('busy');btn.textContent='启动中…';
-  try{await startGptTask(s?'signup':'login',btn.dataset.signupId||btn.dataset.gptloginId)}
+  try{await startGptTask(s?'signup':(c?'catpool':'login'),btn.dataset.signupId||btn.dataset.gptloginId||btn.dataset.gptcatpoolId)}
   catch(err){alert((s?'注册':'登录')+'启动失败：'+err.message)}
   finally{btn.disabled=false;btn.classList.remove('busy');btn.textContent=label}
 });
 document.getElementById('gpt-cancel').addEventListener('click',async()=>{
+  if(batchRunning){
+    batchGptCancelled=true;
+    const id=batchGptTaskId,kind=batchGptKind;
+    if(id)await fetch('/api/'+(kind==='signup'?'gpt-signup':'gpt-login')+'/'+id+'/cancel',{method:'POST'}).catch(()=>{});
+    showGptBox('正在取消批量任务…','当前任务已请求取消，不会启动下一个邮箱。');
+    return;
+  }
   const glid=grokLoginId;grokLoginId=null;clearTimeout(grokLoginTimer);
   if(glid){await fetch('/api/grok-login/'+glid+'/cancel',{method:'POST'}).catch(()=>{});hideGptBox();return}
   const gid=grokId;grokId=null;clearTimeout(grokTimer);
@@ -1108,7 +1179,7 @@ document.getElementById('pager').addEventListener('click',event=>{
 });
 document.getElementById('pager').addEventListener('change',event=>{
   const sel=event.target.closest('#page-size');if(!sel)return;
-  pageSize=parseInt(sel.value,10)||10;currentPage=1;selectedIds.clear();renderPage();
+  pageSize=parseInt(sel.value,10)||50;currentPage=1;selectedIds.clear();renderPage();
 });
 // ===== 过滤栏:标签/注册GPT/登录GPT/刷新状态等,改动即回到第 1 页重渲染 =====
 function onFilterChange(){
@@ -1148,52 +1219,78 @@ document.getElementById('filter-clear').addEventListener('click',()=>{
   onFilterChange();
 });
 
+// ===== 概览统计徽章点击快速筛选 =====
+function quickFilter(gpt, gptLogin, grokSignup, grokLogin){
+  document.getElementById('filter-gpt').value = gpt !== undefined ? gpt : '';
+  document.getElementById('filter-gpt-login').value = gptLogin !== undefined ? gptLogin : '';
+  document.getElementById('filter-grok-signup').value = grokSignup !== undefined ? grokSignup : '';
+  document.getElementById('filter-grok-login').value = grokLogin !== undefined ? grokLogin : '';
+  onFilterChange();
+}
+document.getElementById('st-gpt-login-btn')?.addEventListener('click', ()=>quickFilter('', 'yes', '', ''));
+document.getElementById('st-gpt-pending-btn')?.addEventListener('click', ()=>quickFilter('yes', 'no', '', ''));
+document.getElementById('st-gpt-reg-btn')?.addEventListener('click', ()=>quickFilter('yes', '', '', ''));
+document.getElementById('st-gpt-unreg-btn')?.addEventListener('click', ()=>quickFilter('no', '', '', ''));
+document.getElementById('st-grok-login-btn')?.addEventListener('click', ()=>quickFilter('', '', '', 'yes'));
+document.getElementById('st-grok-pending-btn')?.addEventListener('click', ()=>quickFilter('', '', 'yes', 'no'));
+document.getElementById('st-grok-reg-btn')?.addEventListener('click', ()=>quickFilter('', '', 'yes', ''));
+document.getElementById('st-grok-unreg-btn')?.addEventListener('click', ()=>quickFilter('', '', 'no', ''));
+
 
 // ===== 批量注册GPT / 登录Codex:对勾选账号按顺序逐个跑,复用单账号接口 =====
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-let batchTitle='';
+let batchTitle='',batchGptTaskId=null,batchGptKind=null,batchGptCancelled=false;
 // awaitGptTask 起一个任务并轮询到终态返回(自带 taskId,不占用交互态 gptId)
 async function awaitGptTask(kind,id){
-  const url=kind==='signup'?('/api/outlook/accounts/'+id+'/gpt-signup'):('/api/outlook/accounts/'+id+'/gpt-login');
+  const url=kind==='signup'?('/api/outlook/accounts/'+id+'/gpt-signup'):(kind==='catpool'?('/api/outlook/accounts/'+id+'/gpt-login-catpool'):('/api/outlook/accounts/'+id+'/gpt-login'));
   const rsp=await fetch(url,{method:'POST'});
   if(!rsp.ok)throw new Error(await rsp.text());
   const taskId=(await rsp.json()).id;
-  while(true){
-    await sleep(1500);
-    const r=await fetch('/api/'+(kind==='signup'?'gpt-signup':'gpt-login')+'/'+taskId,{cache:'no-store'});
-    if(!r.ok)throw new Error(await r.text());
-    const st=await r.json();
-    if(st.state==='running'){showGptBox(batchTitle,st.message||'');await sleep(600);continue}
-    return st;
+  batchGptTaskId=taskId;batchGptKind=kind;
+  try{
+    while(true){
+      await sleep(1500);
+      const r=await fetch('/api/'+(kind==='signup'?'gpt-signup':'gpt-login')+'/'+taskId,{cache:'no-store'});
+      if(!r.ok)throw new Error(await r.text());
+      const st=await r.json();
+      if(st.state==='running'){showGptBox(batchTitle,st.message||'');await sleep(600);continue}
+      return st;
+    }
+  }finally{
+    if(batchGptTaskId===taskId){batchGptTaskId=null;batchGptKind=null}
   }
 }
 async function runGptBatch(kind){
   if(batchRunning||gptId||grokId||grokLoginId){alert('已有注册/登录任务在进行中，先等它结束。');return}
-  const ids=selectedInOrder();
+  const ids=selectedInOrder().filter(id=>{const a=allAccounts.find(x=>String(x.id)===String(id));return a&&!isGptLoginYes(a)});
   if(!ids.length){alert('请先在左侧勾选要处理的账号。');return}
   const label=GPT_LABEL[kind];
   if(!confirm('将对勾选的 '+ids.length+' 个账号按顺序逐个「'+label+'」。\n遇到需人工(人机验证)或失败的账号会记录并继续下一个。\n确认开始？'))return;
-  batchRunning=true;updateBatchButtons();
-  const results=[];
+  batchRunning=true;batchGptCancelled=false;updateBatchButtons();
+  const results=[];let stoppedByNoCatPoolNumber=false;
   for(let i=0;i<ids.length;i++){
+    if(batchGptCancelled)break;
     const id=ids[i];batchTitle='批量'+label+' '+(i+1)+'/'+ids.length+'：'+emailOf(id);
     showGptBox(batchTitle,'启动中…');
-    try{const st=await awaitGptTask(kind,id);results.push({email:emailOf(id),state:st.state,error:st.error||st.message||''})}
-    catch(err){results.push({email:emailOf(id),state:'error',error:(err&&err.message)||String(err)})}
+    try{const st=await awaitGptTask(kind,id);const result={email:emailOf(id),state:st.state,error:st.error||st.message||''};results.push(result);if(kind==='catpool'&&/CatPool.*没有可用.*号码|没有可用.*CatPool.*手机号|猫池.*没有可用.*号码|没有可用.*猫池.*手机号/.test(result.error)){stoppedByNoCatPoolNumber=true}}
+    catch(err){const result={email:emailOf(id),state:'error',error:(err&&err.message)||String(err)};results.push(result);if(kind==='catpool'&&/CatPool.*没有可用.*号码|没有可用.*CatPool.*手机号|猫池.*没有可用.*号码|没有可用.*猫池.*手机号/.test(result.error)){stoppedByNoCatPoolNumber=true}}
     await loadAccounts().catch(()=>{}); // 刷新「是/否」等状态,勾选保留
+    if(stoppedByNoCatPoolNumber||batchGptCancelled)break;
   }
-  batchRunning=false;updateBatchButtons();
+  const wasCancelled=batchGptCancelled;batchRunning=false;batchGptCancelled=false;updateBatchButtons();
   const ok=results.filter(r=>r.state==='completed').length;
   const hv=results.filter(r=>r.state==='human_verification');
   const bad=results.filter(r=>r.state!=='completed'&&r.state!=='human_verification');
-  showGptBox('批量'+label+'完成','成功 '+ok+' · 需人工 '+hv.length+' · 失败 '+bad.length);
-  let msg='批量'+label+'完成：\n成功 '+ok+' 个，需人工 '+hv.length+' 个，失败 '+bad.length+' 个。';
+  const stoppedText=wasCancelled?' · 已取消':(stoppedByNoCatPoolNumber?' · CatPool 号码已耗尽，已提前结束':'');
+  showGptBox('批量'+label+'完成','成功 '+ok+' · 需人工 '+hv.length+' · 失败 '+bad.length+stoppedText);
+  let msg='批量'+label+'完成：\n成功 '+ok+' 个，需人工 '+hv.length+' 个，失败 '+bad.length+' 个。'+(wasCancelled?'\n\n任务已取消，剩余 '+(ids.length-results.length)+' 个邮箱未再执行。':(stoppedByNoCatPoolNumber?'\n\nCatPool 未使用号码已耗尽，剩余 '+(ids.length-results.length)+' 个邮箱未再执行。':''));
   const probs=[...hv,...bad];
   if(probs.length)msg+='\n\n未完成：\n'+probs.map(r=>'· '+r.email+'：'+(GPT_DONE[r.state]||r.state)+(r.error?'（'+r.error+'）':'')).join('\n');
   alert(msg);setTimeout(hideGptBox,4000);
 }
 document.getElementById('batch-signup-btn').addEventListener('click',()=>runGptBatch('signup'));
 document.getElementById('batch-login-btn').addEventListener('click',()=>runGptBatch('login'));
+document.getElementById('batch-catpool-login-btn').addEventListener('click',()=>runGptBatch('catpool'));
 
 async function awaitGrokSignupTask(id){
   const rsp=await fetch('/api/outlook/accounts/'+id+'/grok-signup',{method:'POST'});

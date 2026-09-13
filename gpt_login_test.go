@@ -108,3 +108,80 @@ func TestOrderHeroSMSOffersByCountryLimit(t *testing.T) {
 		t.Errorf("限定无报价国家应返回空,得到 %d 行", len(got))
 	}
 }
+
+func TestIsWhatsAppSwitchedRedText(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{
+			name: "用户第二张截图红字完整匹配",
+			text: "我们无法向该电话号码发送短信，因此已切换为 WhatsApp。请继续通过 WhatsApp 发送验证码。",
+			want: true,
+		},
+		{
+			name: "用户第二张截图整页文本",
+			text: "电话号码是必填项\n添加您的电话号码以继续。我们会向该号码发送一次性验证码进行验证。\n埃及 (+20)\n电话号码\n+20 11 52892418\n通过以下方式发送验证码\n短信\nWhatsApp\n我们无法向该电话号码发送短信，因此已切换为 WhatsApp。请继续通过 WhatsApp 发送验证码。\n继续",
+			want: true,
+		},
+		{
+			name: "英文红字提示",
+			text: "We couldn't send an SMS to this phone number, so we've switched to WhatsApp.",
+			want: true,
+		},
+		{
+			name: "普通页面即使有WhatsApp选项绝不误判",
+			text: "电话号码是必填项\n添加您的电话号码以继续。我们会向该号码发送一次性验证码进行验证。\n埃及 (+20)\n电话号码\n通过以下方式发送验证码\n短信\nWhatsApp\n继续",
+			want: false,
+		},
+		{
+			name: "普通错误绝不误判",
+			text: "电话号码无效，请检查后重试",
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isWhatsAppSwitchedRedText(tc.text); got != tc.want {
+				t.Errorf("isWhatsAppSwitchedRedText() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsPhoneTooManyRequestsRedText(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{
+			name: "用户第三张截图红字完整匹配",
+			text: "你请求手机验证的次数过多。请稍后再试。",
+			want: true,
+		},
+		{
+			name: "用户第三张截图整页文本",
+			text: "电话号码是必填项\n添加您的电话号码以继续。我们会向该号码发送一次性验证码进行验证。\n埃及 (+20)\n电话号码\n+20 11 52892418\n通过以下方式发送验证码\n短信\nWhatsApp\n你请求手机验证的次数过多。请稍后再试。\n继续",
+			want: true,
+		},
+		{
+			name: "英文红字提示",
+			text: "You've made too many phone verification requests. Please try again later.",
+			want: true,
+		},
+		{
+			name: "正常页面不误判",
+			text: "电话号码是必填项\n添加您的电话号码以继续。\n埃及 (+20)\n电话号码\n继续",
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isPhoneTooManyRequestsRedText(tc.text); got != tc.want {
+				t.Errorf("isPhoneTooManyRequestsRedText() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
