@@ -469,6 +469,12 @@ const openAIHTML = `
     .batch-delete-btn{color:var(--red);border-color:#f0b3b3;background:#fff6f6;font-weight:600}.batch-delete-btn:hover:not(:disabled){background:#fff1f1}
     .global-model{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--muted)}
     .global-model select{height:34px;font-size:13px;max-width:220px;color:var(--text)}
+    #th-quota:hover{color:var(--blue)}
+    .scroll-float-btns{position:fixed;right:24px;bottom:28px;z-index:99;display:flex;flex-direction:column;gap:8px}
+    .scroll-btn{width:38px;height:38px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:#fff;border:1px solid var(--line);color:var(--muted);box-shadow:0 3px 12px rgba(20,30,50,0.12);cursor:pointer;transition:all .18s ease}
+    .scroll-btn:hover{background:var(--blue);border-color:var(--blue);color:#fff;box-shadow:0 4px 16px rgba(47,111,237,0.35);transform:translateY(-2px)}
+    .scroll-btn:active{transform:translateY(0)}
+    .scroll-btn svg{width:16px;height:16px;display:block}
   </style>
 </head>
 <body>
@@ -505,29 +511,65 @@ const openAIHTML = `
         <button class="filter-clear" id="filter-clear" type="button">清空</button>
       </div>
       <table>
-        <thead><tr><th class="col-sel"><input type="checkbox" id="select-all-page" title="全选/取消本页"></th><th>名称</th><th>邮箱</th><th>额度使用</th><th>Token 过期</th><th>模型配置</th><th>启用</th><th>操作</th><th>套餐</th><th>标签</th><th>ChatGPT Account ID</th><th>创建时间</th></tr></thead>
+        <thead><tr><th class="col-sel"><input type="checkbox" id="select-all-page" title="全选/取消本页"></th><th>名称</th><th>邮箱</th><th id="th-quota" style="cursor:pointer;user-select:none;white-space:nowrap" title="点击切换按额度排序">额度使用 <span id="sort-quota-arrow" style="font-size:11px;color:var(--blue);margin-left:4px"></span></th><th>Token 过期</th><th>模型配置</th><th>启用</th><th>操作</th><th>套餐</th><th>标签</th><th>ChatGPT Account ID</th><th>创建时间</th></tr></thead>
         <tbody id="account-rows"></tbody>
       </table>
       <div class="pager" id="pager"></div>
       <div class="empty" id="empty">暂无 GPT 账号，点击右上角开始登录。</div>
     </section>
   </main>
+  <div class="scroll-float-btns" id="scroll-float-btns">
+    <button type="button" class="scroll-btn" id="scroll-to-top" title="回到顶部" aria-label="回到顶部">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>
+    </button>
+    <button type="button" class="scroll-btn" id="scroll-to-bottom" title="回到底部" aria-label="回到底部">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+    </button>
+  </div>
 </div>
 <script>
+document.getElementById('scroll-to-top').addEventListener('click',()=>window.scrollTo({top:0,behavior:'smooth'}));
+document.getElementById('scroll-to-bottom').addEventListener('click',()=>window.scrollTo({top:Math.max(document.body.scrollHeight,document.documentElement.scrollHeight),behavior:'smooth'}));
 const appEl=document.querySelector('.app');
 if(localStorage.getItem('sidebarCollapsed')==='1')appEl.classList.add('sidebar-collapsed');
 document.getElementById('sidebar-toggle').addEventListener('click',()=>{appEl.classList.toggle('sidebar-collapsed');localStorage.setItem('sidebarCollapsed',appEl.classList.contains('sidebar-collapsed')?'1':'0')});
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const short=v=>{v=String(v||'');return v.length>22?v.slice(0,12)+'…'+v.slice(-6):v};
 const fmtTime=v=>v?new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'';
-// ===== 分页 + 过滤 + 勾选(排序沿用后端返回顺序,不改)=====
+const OPENAI_STATE_KEY='openai_state_v1';
+let savedOpenAIState={};
+try{savedOpenAIState=JSON.parse(localStorage.getItem(OPENAI_STATE_KEY)||'{}')}catch(e){}
 let allAccounts=[];            // 当前完整列表(后端顺序)
 let viewAccounts=[];           // 过滤后的列表(分页/渲染都基于它)
 let currentPage=1;             // 1 基页码
-let pageSize=50;               // 每页条数
+let pageSize=parseInt(savedOpenAIState.pageSize,10)||50; // 每页条数
+let quotaSortOrder='';         // 额度排序: ''(默认不排序) | 'desc' | 'asc'
 let batchRunning=false;        // 批量删除/全局切换进行中,禁用相关按钮避免并发
 const selectedIds=new Set();   // 已勾选账号 id(字符串),仅当前页有效:翻页/改每页条数即清空
-const filters={email:'',tags:'',status:'',dateFrom:'',dateTo:''};
+const filters=Object.assign({email:'',tags:'',status:'',dateFrom:'',dateTo:''},savedOpenAIState.filters||{});
+function saveOpenAIState(){
+  try{
+    localStorage.setItem(OPENAI_STATE_KEY,JSON.stringify({filters:filters,pageSize:pageSize}));
+  }catch(e){}
+}
+function getAccountUsedPercent(item){
+  if(item.status_error) return null;
+  const status=item.status||{};const usage=status.usage||status;const rate=usage.rate_limit||usage.rate_limits||status.rate_limit||status.rate_limits||{};
+  const primary=rate.primary_window||rate.primaryWindow||{};
+  const secondary=rate.secondary_window||rate.secondaryWindow;
+  if(primary&&primary.used_percent!==undefined&&primary.used_percent!==null)return Number(primary.used_percent);
+  if(secondary&&secondary.used_percent!==undefined&&secondary.used_percent!==null)return Number(secondary.used_percent);
+  return null;
+}
+function initOpenAIFilterInputs(){
+  const setV=(id,v)=>{const el=document.getElementById(id);if(el&&v!==undefined)el.value=v};
+  setV('filter-email',filters.email);
+  setV('filter-tags',filters.tags);
+  setV('filter-status',filters.status);
+  setV('filter-date-from',filters.dateFrom);
+  setV('filter-date-to',filters.dateTo);
+}
+initOpenAIFilterInputs();
 // 把创建时间归一成本地 yyyy-mm-dd,便于和日期选择器的值直接字符串比较(精确到天)。
 function ymd(v){const d=v?new Date(v):null;if(!d||isNaN(d.getTime()))return '';const p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())}
 function applyFilters(list){
@@ -582,6 +624,20 @@ async function loadAccounts(){
 }
 function renderPage(){
   viewAccounts=applyFilters(allAccounts);
+  if(quotaSortOrder==='asc'||quotaSortOrder==='desc'){
+    viewAccounts.sort((a,b)=>{
+      const pA=getAccountUsedPercent(a);
+      const pB=getAccountUsedPercent(b);
+      if(pA===null&&pB===null)return 0;
+      if(pA===null)return 1;
+      if(pB===null)return -1;
+      return quotaSortOrder==='asc'?(pA-pB):(pB-pA);
+    });
+  }
+  const arrowEl=document.getElementById('sort-quota-arrow');
+  if(arrowEl){
+    arrowEl.textContent=quotaSortOrder==='asc'?'▲ 升序':(quotaSortOrder==='desc'?'▼ 降序':'');
+  }
   const total=viewAccounts.length;
   const maxPage=Math.max(1,Math.ceil(total/pageSize));
   if(currentPage<1)currentPage=1;if(currentPage>maxPage)currentPage=maxPage;
@@ -612,7 +668,7 @@ function renderPager(total,maxPage,start,pageCount){
       '<span class="pager-cur">'+currentPage+' / '+maxPage+'</span>'+
       '<button id="page-next" type="button"'+(currentPage>=maxPage?' disabled':'')+'>下一页 ›</button>'+
       '<button id="page-last" type="button"'+(currentPage>=maxPage?' disabled':'')+'>末页 »</button>'+
-      '<select id="page-size">'+[10,20,50,100].map(n=>'<option value="'+n+'"'+(n===pageSize?' selected':'')+'>'+n+'/页</option>').join('')+'</select>'+
+      '<select id="page-size">'+[10,20,50,100,200,300].map(n=>'<option value="'+n+'"'+(n===pageSize?' selected':'')+'>'+n+'/页</option>').join('')+'</select>'+
     '</span>';
 }
 // 更新本页全选框(勾满=选中、部分=半选)与分页条「已选」计数,不重排行
@@ -942,7 +998,7 @@ document.getElementById('pager').addEventListener('click',event=>{
 });
 document.getElementById('pager').addEventListener('change',event=>{
   const sel=event.target.closest('#page-size');if(!sel)return;
-  pageSize=parseInt(sel.value,10)||50;currentPage=1;selectedIds.clear();renderPage();
+  pageSize=parseInt(sel.value,10)||50;currentPage=1;selectedIds.clear();saveOpenAIState();renderPage();
 });
 // ===== 勾选:行内复选框 + 本页全选 =====
 document.getElementById('account-rows').addEventListener('change',event=>{
@@ -964,7 +1020,7 @@ function onFilterChange(){
   filters.status=document.getElementById('filter-status').value;
   filters.dateFrom=document.getElementById('filter-date-from').value;
   filters.dateTo=document.getElementById('filter-date-to').value;
-  currentPage=1;renderPage();
+  currentPage=1;saveOpenAIState();renderPage();
 }
 document.getElementById('filter-email').addEventListener('input',onFilterChange);
 document.getElementById('filter-tags').addEventListener('input',onFilterChange);
@@ -973,9 +1029,19 @@ document.getElementById('filter-date-from').addEventListener('change',onFilterCh
 document.getElementById('filter-date-to').addEventListener('change',onFilterChange);
 document.getElementById('filter-clear').addEventListener('click',()=>{
   filters.email='';filters.tags='';filters.status='';filters.dateFrom='';filters.dateTo='';
+  quotaSortOrder='';
   ['filter-email','filter-tags','filter-status','filter-date-from','filter-date-to'].forEach(id=>{document.getElementById(id).value=''});
-  currentPage=1;renderPage();
+  currentPage=1;saveOpenAIState();renderPage();
 });
+const thQuota=document.getElementById('th-quota');
+if(thQuota){
+  thQuota.addEventListener('click',()=>{
+    if(!quotaSortOrder) quotaSortOrder='desc';
+    else if(quotaSortOrder==='desc') quotaSortOrder='asc';
+    else quotaSortOrder='';
+    currentPage=1;saveOpenAIState();renderPage();
+  });
+}
 // ===== 批量删除:一次性问是否连带删 OUTLOOK,本次全部按此执行 =====
 document.getElementById('batch-delete-btn').addEventListener('click',async()=>{
   if(batchRunning)return;

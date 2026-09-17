@@ -185,3 +185,49 @@ func TestIsPhoneTooManyRequestsRedText(t *testing.T) {
 		})
 	}
 }
+
+func TestIsPhoneAlreadyUsedRedText(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{
+			name: "用户截图红字完整匹配",
+			text: "该电话号码已被使用。请使用其他电话号码。",
+			want: true,
+		},
+		{
+			name: "用户截图整页文本",
+			text: "电话号码是必填项\n添加您的电话号码以继续。我们会向该号码发送一次性验证码进行验证。\n埃及 (+20)\n电话号码\n+20 11 56537692\n通过以下方式发送验证码\n短信\nWhatsApp\n该电话号码已被使用。请使用其他电话号码。\n继续",
+			want: true,
+		},
+		{
+			name: "英文红字提示",
+			text: "This phone number has already been used. Please use a different phone number.",
+			want: true,
+		},
+		{
+			name: "英文变体提示",
+			text: "This phone number is already linked to the maximum number of accounts.",
+			want: true,
+		},
+		{
+			name: "普通错误绝不误判",
+			text: "电话号码无效，请检查后重试",
+			want: false,
+		},
+		{
+			name: "正常页面绝不误判",
+			text: "电话号码是必填项\n添加您的电话号码以继续。\n埃及 (+20)\n电话号码\n继续",
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isPhoneAlreadyUsedRedText(tc.text); got != tc.want {
+				t.Errorf("isPhoneAlreadyUsedRedText() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

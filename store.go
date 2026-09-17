@@ -2683,6 +2683,14 @@ func (s *Store) ListAPIRoutes(ctx context.Context) ([]APIRoute, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) GetAPIRoute(ctx context.Context, id int64) (APIRoute, error) {
+	var route APIRoute
+	err := s.db.QueryRowContext(ctx, `SELECT id, name, base_url, model, api_style, protocol, api_key, enabled, multimodal, created_at, updated_at
+		FROM api_routes WHERE id=?`, id).
+		Scan(&route.ID, &route.Name, &route.BaseURL, &route.Model, &route.APIStyle, &route.Protocol, &route.APIKey, &route.Enabled, &route.Multimodal, &route.CreatedAt, &route.UpdatedAt)
+	return route, err
+}
+
 // EnabledAPIRouteForStyle 返回指定 API 风格下当前启用的路由(每种风格至多一条)。
 // 无启用项时 ok=false。转发时按请求所属风格(codex→openai / claude→anthropic)选取。
 func (s *Store) EnabledAPIRouteForStyle(ctx context.Context, style string) (APIRoute, bool, error) {

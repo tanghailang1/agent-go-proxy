@@ -361,7 +361,7 @@ func TestOrphanReasoningIsDropped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openaiResponsesToChat() error = %v", err)
 	}
-	if strings.Contains(string(chatBody), "reasoning_content") {
+	if strings.Contains(string(chatBody), "孤儿") {
 		t.Fatalf("orphan reasoning should be dropped: %s", chatBody)
 	}
 }

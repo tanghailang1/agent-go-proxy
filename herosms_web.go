@@ -214,12 +214,37 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 async function jpost(url,body){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});if(!r.ok)throw new Error(await r.text());return r.json()}
 async function jget(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw new Error(await r.text());return r.json()}
 
+const HEROSMS_STATE_KEY='herosms_state_v1';
+let savedHeroSMSState={};
+try{savedHeroSMSState=JSON.parse(localStorage.getItem(HEROSMS_STATE_KEY)||'{}')}catch(e){}
+function saveHeroSMSState(){
+  try{
+    const activeTab=document.querySelector('.tab.active')?.dataset.tab||'numbers';
+    localStorage.setItem(HEROSMS_STATE_KEY,JSON.stringify({
+      activeTab:activeTab,
+      price:document.getElementById('f-price')?.value||'',
+      count:document.getElementById('f-count')?.value||'',
+      svcSearch:document.getElementById('svc-search')?.value||''
+    }));
+  }catch(e){}
+}
+
 // ===== tab 切换 =====
 function switchTab(name){
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));
   document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('active',p.id==='pane-'+name));
+  saveHeroSMSState();
 }
 document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click',()=>switchTab(t.dataset.tab)));
+if(savedHeroSMSState.activeTab){
+  switchTab(savedHeroSMSState.activeTab);
+}
+if(savedHeroSMSState.price&&document.getElementById('f-price')) document.getElementById('f-price').value=savedHeroSMSState.price;
+if(savedHeroSMSState.count&&document.getElementById('f-count')) {
+  document.getElementById('f-count').value=savedHeroSMSState.count;
+  document.getElementById('f-count').dataset.touched='1';
+}
+if(savedHeroSMSState.svcSearch&&document.getElementById('svc-search')) document.getElementById('svc-search').value=savedHeroSMSState.svcSearch;
 
 // ===== 配置 =====
 let gptCountryLimits=[];
@@ -384,8 +409,9 @@ async function loadServices(){
     await loadAttemptLogs();
   }catch(e){document.getElementById('svc-count').textContent='服务列表加载失败：'+e.message}
 }
-svcSearch.addEventListener('input',()=>renderServices(svcSearch.value));
-document.getElementById('f-count').addEventListener('input',e=>{e.currentTarget.dataset.touched='1'});
+svcSearch.addEventListener('input',()=>{renderServices(svcSearch.value);saveHeroSMSState()});
+document.getElementById('f-count').addEventListener('input',e=>{e.currentTarget.dataset.touched='1';saveHeroSMSState()});
+document.getElementById('f-price').addEventListener('input',()=>saveHeroSMSState());
 
 // ===== 查价 =====
 let selectedOffer=null;

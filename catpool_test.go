@@ -13,11 +13,20 @@ func TestParseCatPoolImportRow(t *testing.T) {
 		{"01109437175 设备-40A,代收代付成功9.8", "01109437175", "40A"},
 		{"01152973071 设备-59A, 【无法支付Timeout】， 【疑似代付受限】", "01152973071", "59A"},
 		{"01117602278,38A", "01117602278", "38A"},
+		{"4.01 +201154128943", "+201154128943", "4.01"},
+		{"5.01 +201119120957", "+201119120957", "5.01"},
+		{"+201154128943 4.01", "+201154128943", "4.01"},
+		{"4.01, +201154128943", "+201154128943", "4.01"},
+		{"4.01\t+201154128943", "+201154128943", "4.01"},
+		{"04A +201154128943", "+201154128943", "04A"},
+		{"+201154128943 04A", "+201154128943", "04A"},
+		{"4.01 201154128943", "201154128943", "4.01"},
+		{"4.01 01154128943", "01154128943", "4.01"},
 	}
 	for _, testCase := range cases {
 		phone, slot, ok := parseCatPoolImportRow(testCase.input)
 		if !ok || phone != testCase.phone || slot != testCase.slot {
-			t.Errorf("parseCatPoolImportRow(%q) = %q, %q, %v", testCase.input, phone, slot, ok)
+			t.Errorf("parseCatPoolImportRow(%q) = %q, %q, %v (want %q, %q, true)", testCase.input, phone, slot, ok, testCase.phone, testCase.slot)
 		}
 	}
 }
@@ -60,6 +69,8 @@ func TestNormalizeCatPoolStoredSlot(t *testing.T) {
 		{"01A", "01A"},
 		{"1.01", "01A"},
 		{"2.02", "02B"},
+		{"4.01", "04A"},
+		{"5.01", "05A"},
 	}
 	for _, tc := range cases {
 		got := normalizeCatPoolStoredSlot(tc.input)
@@ -75,5 +86,34 @@ func TestNormalizeCatPoolSlotMatching(t *testing.T) {
 	slotC := normalizeCatPoolSlot("1A")
 	if slotA != "1.01" || slotB != "1.01" || slotC != "1.01" {
 		t.Fatalf("normalizeCatPoolSlot failed: A=%q, B=%q, C=%q", slotA, slotB, slotC)
+	}
+	if normalizeCatPoolSlot("04A") != "4.01" {
+		t.Fatalf("normalizeCatPoolSlot(04A) want 4.01, got %q", normalizeCatPoolSlot("04A"))
+	}
+	if normalizeCatPoolSlot("4.01") != "4.01" {
+		t.Fatalf("normalizeCatPoolSlot(4.01) want 4.01, got %q", normalizeCatPoolSlot("4.01"))
+	}
+}
+
+func TestNormalizeCatPoolPhone(t *testing.T) {
+	// 指定国家：埃及
+	p1, c1, err := normalizeCatPoolPhone("+201154128943", "埃及")
+	if err != nil || p1 != "+201154128943" || c1 != "埃及" {
+		t.Fatalf("normalizeCatPoolPhone(+201154128943, 埃及) = %q, %q, %v", p1, c1, err)
+	}
+	// 不指定国家：自动根据 +20 推导埃及
+	p2, c2, err := normalizeCatPoolPhone("+201154128943", "")
+	if err != nil || p2 != "+201154128943" || c2 != "埃及" {
+		t.Fatalf("normalizeCatPoolPhone(+201154128943, '') = %q, %q, %v", p2, c2, err)
+	}
+	// 没带 + 但带了 20 且指定埃及
+	p3, c3, err := normalizeCatPoolPhone("201154128943", "埃及")
+	if err != nil || p3 != "+201154128943" || c3 != "埃及" {
+		t.Fatalf("normalizeCatPoolPhone(201154128943, 埃及) = %q, %q, %v", p3, c3, err)
+	}
+	// 本地号码指定埃及
+	p4, c4, err := normalizeCatPoolPhone("01154128943", "埃及")
+	if err != nil || p4 != "+201154128943" || c4 != "埃及" {
+		t.Fatalf("normalizeCatPoolPhone(01154128943, 埃及) = %q, %q, %v", p4, c4, err)
 	}
 }

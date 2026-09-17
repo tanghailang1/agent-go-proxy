@@ -172,6 +172,59 @@ var catPoolDeviceSlotRE = regexp.MustCompile(`(?i)(?:设备|device|port|端口)\
 var catPoolPrefixStripRE = regexp.MustCompile(`^(?i:(?:DEVICE|PORT|设备|端口)\s*[-—－_:]?\s*)+`)
 var catPoolPhoneDigitsRE = regexp.MustCompile(`\d{8,14}`)
 
+var catPoolCountryCodes = []struct {
+	Name string
+	Code string
+}{
+	{"加纳", "233"},
+	{"喀麦隆", "237"},
+	{"赞比亚", "260"},
+	{"刚果金", "243"},
+	{"坦桑尼亚", "255"},
+	{"贝宁", "229"},
+	{"埃及", "20"},
+}
+
+func detectCountryFromPhone(phone string) (name string, code string, ok bool) {
+	phone = strings.TrimSpace(phone)
+	var digits strings.Builder
+	for _, char := range phone {
+		if char >= '0' && char <= '9' {
+			digits.WriteRune(char)
+		}
+	}
+	num := digits.String()
+	for _, item := range catPoolCountryCodes {
+		if strings.HasPrefix(num, item.Code) {
+			remain := len(num) - len(item.Code)
+			if remain >= 8 && remain <= 10 {
+				return item.Name, item.Code, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func isLikelyCatPoolSlot(s string) bool {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	s = catPoolPrefixStripRE.ReplaceAllString(s, "")
+	return catPoolSlotNumericRE.MatchString(s) || catPoolSlotLetterRE.MatchString(s)
+}
+
+func isLikelyCatPoolPhone(s string) bool {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "+")
+	if len(s) < 8 || len(s) > 15 {
+		return false
+	}
+	for _, ch := range s {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func parseCatPoolImportRow(row string) (phone, slot string, ok bool) {
 	row = strings.TrimSpace(row)
 	if row == "" {
@@ -180,14 +233,78 @@ func parseCatPoolImportRow(row string) (phone, slot string, ok bool) {
 	match := catPoolDeviceSlotRE.FindStringSubmatch(row)
 	phoneMatch := catPoolPhoneDigitsRE.FindString(row)
 	if len(match) == 2 && phoneMatch != "" {
+		if idx := strings.Index(row, phoneMatch); idx > 0 && row[idx-1] == '+' {
+			phoneMatch = "+" + phoneMatch
+		}
 		return phoneMatch, match[1], true
 	}
+
 	parts := strings.FieldsFunc(row, func(char rune) bool {
-		return char == ',' || char == '，' || char == '\t' || char == '|'
+		return char == ',' || char == '，' || char == ';' || char == '；' || char == '\t' || char == '|'
 	})
-	if len(parts) == 2 {
-		return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), true
+	if len(parts) == 1 {
+		parts = strings.Fields(row)
 	}
+
+	if len(parts) >= 2 {
+		p0 := strings.TrimSpace(parts[0])
+		p1 := strings.TrimSpace(parts[1])
+
+		p0Slot := isLikelyCatPoolSlot(p0)
+		p1Slot := isLikelyCatPoolSlot(p1)
+		p0Phone := isLikelyCatPoolPhone(p0)
+		p1Phone := isLikelyCatPoolPhone(p1)
+
+		if p0Slot && p1Phone {
+			return p1, p0, true
+		}
+		if p0Phone && p1Slot {
+			return p0, p1, true
+		}
+		if p0Slot && catPoolPhoneDigitsRE.MatchString(p1) {
+			phoneVal := catPoolPhoneDigitsRE.FindString(p1)
+			if idx := strings.Index(p1, phoneVal); idx > 0 && p1[idx-1] == '+' {
+				phoneVal = "+" + phoneVal
+			}
+			return phoneVal, p0, true
+		}
+		if p1Slot && catPoolPhoneDigitsRE.MatchString(p0) {
+			phoneVal := catPoolPhoneDigitsRE.FindString(p0)
+			if idx := strings.Index(p0, phoneVal); idx > 0 && p0[idx-1] == '+' {
+				phoneVal = "+" + phoneVal
+			}
+			return phoneVal, p1, true
+		}
+		if len(parts) == 2 {
+			if p1Phone && !p0Phone {
+				return p1, p0, true
+			}
+			return p0, p1, true
+		}
+	}
+
+	tokens := strings.Fields(row)
+	var foundSlot, foundPhone string
+	for _, tok := range tokens {
+		tokClean := strings.Trim(tok, ",;，；|()（）[]【】\"'")
+		if foundSlot == "" && isLikelyCatPoolSlot(tokClean) {
+			foundSlot = tokClean
+		} else if foundPhone == "" && (isLikelyCatPoolPhone(tokClean) || catPoolPhoneDigitsRE.MatchString(tokClean)) {
+			if isLikelyCatPoolPhone(tokClean) {
+				foundPhone = tokClean
+			} else {
+				phoneVal := catPoolPhoneDigitsRE.FindString(tokClean)
+				if idx := strings.Index(tokClean, phoneVal); idx > 0 && tokClean[idx-1] == '+' {
+					phoneVal = "+" + phoneVal
+				}
+				foundPhone = phoneVal
+			}
+		}
+	}
+	if foundSlot != "" && foundPhone != "" {
+		return foundPhone, foundSlot, true
+	}
+
 	return "", "", false
 }
 
@@ -216,6 +333,15 @@ func normalizeCatPoolStoredSlot(slot string) string {
 func normalizeCatPoolPhone(phone, country string) (string, string, error) {
 	info, ok := catPoolCountries[strings.ToLower(strings.TrimSpace(country))]
 	if !ok {
+		if name, code, detected := detectCountryFromPhone(phone); detected {
+			info = struct {
+				Name string
+				Code string
+			}{Name: name, Code: code}
+			ok = true
+		}
+	}
+	if !ok {
 		return "", "", errors.New("请选择支持的国家")
 	}
 	var digits strings.Builder
@@ -225,7 +351,8 @@ func normalizeCatPoolPhone(phone, country string) (string, string, error) {
 		}
 	}
 	number := digits.String()
-	if strings.HasPrefix(strings.TrimSpace(phone), "+") && strings.HasPrefix(number, info.Code) {
+	if (strings.HasPrefix(strings.TrimSpace(phone), "+") && strings.HasPrefix(number, info.Code)) ||
+		(len(number) > 10 && strings.HasPrefix(number, info.Code) && len(number)-len(info.Code) <= 10) {
 		number = strings.TrimPrefix(number, info.Code)
 	} else {
 		number = strings.TrimPrefix(number, "0")
@@ -256,9 +383,11 @@ func (p *proxyServer) handleAPICatPoolNumbersImport(w http.ResponseWriter, r *ht
 		http.Error(w, "请选择设备", http.StatusBadRequest)
 		return
 	}
-	if _, _, err := normalizeCatPoolPhone("123456789", input.Country); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+	if strings.TrimSpace(input.Country) != "" {
+		if _, _, err := normalizeCatPoolPhone("123456789", input.Country); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	numbers := make([]CatPoolNumber, 0, len(input.Rows))
 	failures := []string{}
@@ -269,7 +398,7 @@ func (p *proxyServer) handleAPICatPoolNumbersImport(w http.ResponseWriter, r *ht
 			continue
 		}
 		if !parsed {
-			failures = append(failures, fmt.Sprintf("第 %d 行：格式应为 手机号,卡槽", line+1))
+			failures = append(failures, fmt.Sprintf("第 %d 行：格式无法识别（支持 卡槽 手机号、手机号,卡槽 等）", line+1))
 			continue
 		}
 		phone, country, phoneErr := normalizeCatPoolPhone(phoneRaw, input.Country)

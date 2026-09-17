@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
 	"embed"
 	"encoding/json"
 	"errors"
 	"html/template"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -478,6 +482,100 @@ func (p *proxyServer) handleAPIRouteToggle(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, map[string]any{"ok": true, "enabled": enabled}, nil)
 }
 
+// handleAPIRouteTest 用固定的最小请求验证单条第三方路由的地址、鉴权、协议与模型是否可用。
+// 测试不依赖路由启用状态，也不会写入代理会话与 token 使用记录。
+func (p *proxyServer) handleAPIRouteTest(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		http.Error(w, "bad route id", http.StatusBadRequest)
+		return
+	}
+	route, err := p.store.GetAPIRoute(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "route not found", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, nil, err)
+		return
+	}
+	body, err := routeTestRequestBody(route)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	base, err := url.Parse(route.BaseURL)
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		http.Error(w, "Base URL 无效", http.StatusBadRequest)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, buildRouteUpstreamURL(route.BaseURL, route.Protocol, ""), bytes.NewReader(body))
+	if err != nil {
+		http.Error(w, "创建测试请求失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	req.Host = base.Host
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	applyRouteAuth(req.Header, route)
+
+	started := time.Now()
+	resp, err := p.client.Do(req)
+	elapsed := time.Since(started).Milliseconds()
+	if err != nil {
+		writeJSON(w, map[string]any{
+			"ok":         false,
+			"status":     0,
+			"elapsed_ms": elapsed,
+			"message":    "请求失败: " + err.Error(),
+		}, nil)
+		return
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	message := strings.TrimSpace(string(raw))
+	if len(message) > 800 {
+		message = message[:800] + "…"
+	}
+	ok := resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices
+	if ok && message == "" {
+		message = "上游已正常响应"
+	}
+	writeJSON(w, map[string]any{
+		"ok":         ok,
+		"status":     resp.StatusCode,
+		"elapsed_ms": elapsed,
+		"message":    message,
+	}, nil)
+}
+
+func routeTestRequestBody(route APIRoute) ([]byte, error) {
+	if strings.TrimSpace(route.Model) == "" {
+		return nil, errors.New("请先填写 Model，才能发送实际请求测试")
+	}
+	switch route.Protocol {
+	case "chat_completions":
+		return json.Marshal(map[string]any{
+			"model": route.Model, "messages": []map[string]string{{"role": "user", "content": "Reply with exactly: OK"}},
+			"max_tokens": 8, "stream": false,
+		})
+	case "responses":
+		return json.Marshal(map[string]any{
+			"model": route.Model, "input": "Reply with exactly: OK", "max_output_tokens": 8, "stream": false,
+		})
+	case "messages":
+		return json.Marshal(map[string]any{
+			"model": route.Model, "max_tokens": 8,
+			"messages": []map[string]string{{"role": "user", "content": "Reply with exactly: OK"}},
+		})
+	default:
+		return nil, errors.New("不支持的接口协议")
+	}
+}
+
 func (p *proxyServer) handleAPIChainsList(w http.ResponseWriter, r *http.Request) {
 	chains, err := p.store.ListChainProxies(r.Context())
 	if err != nil {
@@ -722,6 +820,7 @@ const indexHTML = `
     </select>
     <input name="q" value="{{.Query}}" placeholder="搜索消息、Session...">
     <button type="submit">搜索</button>
+    <button type="button" id="clear-dashboard-filters" style="height:36px;padding:0 12px;background:#fff;border:1px solid var(--line);border-radius:7px;font:inherit;color:var(--text);cursor:pointer">清空</button>
   </form>
   <div class="toolbar">
     <span class="sel-info" id="sel-info">已选 0 项</span>
@@ -764,6 +863,35 @@ const indexHTML = `
   </main>
 </div>
 <script>
+const DASHBOARD_STATE_KEY = 'dashboard_state_v1';
+(function(){
+  const search = window.location.search;
+  const isDefaultQuery = function(p){
+    let def = true;
+    for(const [k,v] of p.entries()){
+      if(k === 'q' && v.trim() !== '') def = false;
+      else if(k !== 'q' && v && v !== 'all' && v.trim() !== '') def = false;
+    }
+    return def;
+  };
+  if(!search || search === '?'){
+    const saved = localStorage.getItem(DASHBOARD_STATE_KEY);
+    if(saved){
+      const savedParams = new URLSearchParams(saved);
+      if(!isDefaultQuery(savedParams)){
+        location.replace('/?' + saved);
+        return;
+      }
+    }
+  } else {
+    const params = new URLSearchParams(search);
+    if(isDefaultQuery(params)){
+      localStorage.removeItem(DASHBOARD_STATE_KEY);
+    } else {
+      localStorage.setItem(DASHBOARD_STATE_KEY, params.toString());
+    }
+  }
+})();
 const initialConversations = {{toJSON .Conversations}};
 const initialSubagentLinks = {{toJSON .SubagentLinks}};
 const pageSize = 50;
@@ -1071,6 +1199,13 @@ window.addEventListener('scroll', () => {
     loadMore().catch(() => {});
   }
 });
+const clearBtn = document.getElementById('clear-dashboard-filters');
+if (clearBtn) {
+  clearBtn.addEventListener('click', () => {
+    localStorage.removeItem(DASHBOARD_STATE_KEY);
+    location.href = '/';
+  });
+}
 setInterval(() => refreshDashboard().catch(() => {}), 3000);
 </script>
 </body>
@@ -2080,19 +2215,22 @@ const routesHTML = `
     .btn-primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
     .btn-primary:hover{background:#265fd0}
     .table{margin-top:18px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 3px rgba(20,30,50,.05);overflow-x:auto}
-    table{width:100%;min-width:820px;border-collapse:collapse}
-    th,td{padding:14px 16px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+    table{width:100%;min-width:880px;border-collapse:collapse}
+    th,td{padding:12px 14px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
     th{font-size:12px;color:#606a7a;font-weight:600;letter-spacing:.04em;background:#fbfcfe}
     tr:last-child td{border-bottom:0}
     tbody tr.row-link{cursor:pointer}tbody tr.row-link:hover{background:#fafcff}
     .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}
     .muted{color:var(--muted)}
-    .pill{display:inline-block;border-radius:6px;padding:3px 9px;font-size:13px;font-weight:600;color:var(--purple);background:#f4f1ff;border:1px solid #ddd4ff}
-    .tag{display:inline-block;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:600;color:#2469e8;background:#edf4ff;border:1px solid #c6d9ff}
-    .action{display:inline-flex;align-items:center;justify-content:center;min-width:44px;height:30px;border:1px solid var(--line);padding:0 12px;border-radius:7px;background:#fff;font-weight:500}
-    .action + .action{margin-left:6px}
+    .cell-name{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .cell-base-url{max-width:260px;word-break:break-all;font-size:12.5px;line-height:1.4}
+    .cell-nowrap{white-space:nowrap}
+    .pill{display:inline-block;border-radius:6px;padding:3px 9px;font-size:12.5px;font-weight:600;color:var(--purple);background:#f4f1ff;border:1px solid #ddd4ff;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
+    .tag{display:inline-block;border-radius:6px;padding:3px 9px;font-size:12px;font-weight:600;color:#2469e8;background:#edf4ff;border:1px solid #c6d9ff;white-space:nowrap}
+    .actions-wrap{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;flex-wrap:nowrap}
+    .action{display:inline-flex;align-items:center;justify-content:center;min-width:40px;height:28px;border:1px solid var(--line);padding:0 9px;border-radius:6px;background:#fff;font-weight:500;font-size:12.5px;white-space:nowrap;flex-shrink:0}.test-btn{color:#2563eb;border-color:#bfdbfe;background:#f8fbff}.test-btn:hover{background:#eff6ff}.test-btn:disabled{opacity:.6;cursor:wait}
     .delete-btn{color:var(--red);border-color:#f0b3b3;background:#fff6f6}.delete-btn:hover{background:#fff1f1;border-color:#e07d7d}
-    .switch{display:inline-flex;align-items:center;justify-content:center;min-width:60px;height:30px;padding:0 16px;border-radius:16px;border:1px solid var(--line);background:#fff;color:var(--muted);font-weight:700;font-size:12px;letter-spacing:.06em;cursor:pointer}
+    .switch{display:inline-flex;align-items:center;justify-content:center;min-width:56px;height:28px;padding:0 12px;border-radius:14px;border:1px solid var(--line);background:#fff;color:var(--muted);font-weight:700;font-size:12px;letter-spacing:.06em;cursor:pointer;white-space:nowrap}
     .switch:hover{border-color:#b8c7dc}
     .switch.on{background:var(--green);border-color:var(--green);color:#fff}
     .switch.on:hover{background:#0f8548}
@@ -2130,7 +2268,7 @@ const routesHTML = `
     <div class="top"><h1>路由 · 第三方 API 配置</h1><button class="btn-primary" id="add-btn">+ 添加配置</button></div>
     <section class="table">
       <table>
-        <thead><tr><th>名称</th><th>Base URL</th><th>API</th><th>接口协议</th><th>Model</th><th>API Key</th><th style="width:90px">启用</th><th style="width:150px">操作</th></tr></thead>
+        <thead><tr><th>名称</th><th>Base URL</th><th class="cell-nowrap">API</th><th class="cell-nowrap">接口协议</th><th class="cell-nowrap">Model</th><th class="cell-nowrap">API Key</th><th class="cell-nowrap" style="width:76px;text-align:center">启用</th><th class="cell-nowrap" style="width:170px">操作</th></tr></thead>
         <tbody id="route-rows"></tbody>
       </table>
       <div class="empty" id="empty-tip" style="display:none">还没有配置。点击右上角「添加配置」新建一个。</div>
@@ -2206,16 +2344,19 @@ function renderRows(){
   empty.style.display = 'none';
   tbody.innerHTML = routes.map(r =>
     '<tr class="row-link" data-href="/stats/tokens?dim=route&id=' + r.id + '&name=' + encodeURIComponent(r.name || '') + '">' +
-      '<td>' + (r.name ? esc(r.name) : '<span class="muted">未命名</span>') + '</td>' +
-      '<td class="mono">' + esc(r.base_url || '') + '</td>' +
-      '<td>' + (r.api_style ? '<span class="tag">' + esc(styleLabel(r.api_style)) + '</span>' : '<span class="muted">—</span>') + '</td>' +
-      '<td>' + (r.protocol ? esc(protocolLabel(r.api_style, r.protocol)) : '<span class="muted">—</span>') + '</td>' +
-      '<td>' + (r.model ? '<span class="pill">' + esc(r.model) + '</span>' : '<span class="muted">—</span>') + '</td>' +
-      '<td class="mono">' + maskKey(r.api_key) + '</td>' +
-      '<td><button class="switch' + (r.enabled ? ' on' : '') + '" data-toggle="' + r.id + '">' + (r.enabled ? 'ON' : 'OFF') + '</button></td>' +
-      '<td>' +
-        '<button class="action" data-edit="' + r.id + '">编辑</button>' +
-        '<button class="action delete-btn" data-delete="' + r.id + '">删除</button>' +
+      '<td class="cell-name" title="' + esc(r.name || '') + '">' + (r.name ? esc(r.name) : '<span class="muted">未命名</span>') + '</td>' +
+      '<td class="mono cell-base-url" title="' + esc(r.base_url || '') + '">' + esc(r.base_url || '') + '</td>' +
+      '<td class="cell-nowrap">' + (r.api_style ? '<span class="tag">' + esc(styleLabel(r.api_style)) + '</span>' : '<span class="muted">—</span>') + '</td>' +
+      '<td class="cell-nowrap">' + (r.protocol ? esc(protocolLabel(r.api_style, r.protocol)) : '<span class="muted">—</span>') + '</td>' +
+      '<td class="cell-nowrap">' + (r.model ? '<span class="pill" title="' + esc(r.model) + '">' + esc(r.model) + '</span>' : '<span class="muted">—</span>') + '</td>' +
+      '<td class="mono cell-nowrap">' + maskKey(r.api_key) + '</td>' +
+      '<td class="cell-nowrap" style="text-align:center"><button class="switch' + (r.enabled ? ' on' : '') + '" data-toggle="' + r.id + '">' + (r.enabled ? 'ON' : 'OFF') + '</button></td>' +
+      '<td class="cell-nowrap">' +
+        '<div class="actions-wrap">' +
+          '<button class="action test-btn" data-test="' + r.id + '">测试</button>' +
+          '<button class="action" data-edit="' + r.id + '">编辑</button>' +
+          '<button class="action delete-btn" data-delete="' + r.id + '">删除</button>' +
+        '</div>' +
       '</td>' +
     '</tr>'
   ).join('');
@@ -2284,6 +2425,29 @@ async function toggleRoute(id){
   loadRoutes().catch(() => {});
 }
 
+async function testRoute(id, button){
+  button.disabled = true;
+  const original = button.textContent;
+  button.textContent = '测试中…';
+  try {
+    const rsp = await fetch('/api/routes/' + id + '/test', {method:'POST'});
+    const data = await rsp.json().catch(() => ({}));
+    if (!rsp.ok) throw new Error(data.message || await rsp.text());
+    const title = data.ok ? '测试成功' : '测试失败';
+    const details = [
+      'HTTP 状态：' + (data.status || '—'),
+      '耗时：' + (data.elapsed_ms ?? '—') + ' ms',
+      data.message ? '响应：' + data.message : ''
+    ].filter(Boolean).join('\n');
+    alert(title + '\n\n' + details);
+  } catch (err) {
+    alert('测试失败：' + (err.message || String(err)));
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+}
+
 async function deleteRoute(id){
   if (!confirm('确认删除这个配置吗？')) return;
   const rsp = await fetch('/api/routes/' + id, {method:'DELETE'});
@@ -2297,6 +2461,8 @@ document.getElementById('save-btn').addEventListener('click', () => saveRoute().
 document.getElementById('f-api-style').addEventListener('change', () => syncProtocolOptions());
 overlay.addEventListener('click', e => { if (e.target === overlay) closeModal(); });
 document.getElementById('route-rows').addEventListener('click', e => {
+  const testBtn = e.target.closest('[data-test]');
+  if (testBtn){ testRoute(testBtn.dataset.test, testBtn); return; }
   const toggleBtn = e.target.closest('[data-toggle]');
   if (toggleBtn){ toggleRoute(toggleBtn.dataset.toggle).catch(() => {}); return; }
   const editBtn = e.target.closest('[data-edit]');

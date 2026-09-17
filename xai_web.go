@@ -301,6 +301,11 @@ const xaiHTML = `
     .pager-nav button{height:30px;padding:0 10px;font-size:13px}
     .pager-cur{font-size:13px;color:#4b5563;font-weight:600;padding:0 6px}
     .pager-nav select{height:30px}
+    .scroll-float-btns{position:fixed;right:24px;bottom:28px;z-index:99;display:flex;flex-direction:column;gap:8px}
+    .scroll-btn{width:38px;height:38px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:#fff;border:1px solid var(--line);color:var(--muted);box-shadow:0 3px 12px rgba(20,30,50,0.12);cursor:pointer;transition:all .18s ease}
+    .scroll-btn:hover{background:var(--blue);border-color:var(--blue);color:#fff;box-shadow:0 4px 16px rgba(47,111,237,0.35);transform:translateY(-2px)}
+    .scroll-btn:active{transform:translateY(0)}
+    .scroll-btn svg{width:16px;height:16px;display:block}
   </style>
 </head>
 <body><div class="app"><aside class="sidebar"><div class="brand-row"><div class="brand"><span class="brand-logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5Z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg></span><span class="brand-text">AGENT<span class="brand-sub">-GO-</span>PROXY</span></div><button class="sidebar-toggle" id="sidebar-toggle" type="button" title="收起/展开侧栏">‹</button></div><nav>
@@ -327,8 +332,18 @@ const xaiHTML = `
       <button class="filter-clear" id="filter-clear" type="button">清空</button>
     </div>
     <table><thead><tr><th class="col-sel"><input id="select-all-page" class="select-all" type="checkbox" title="全选本页"></th><th>名称</th><th>邮箱</th><th>Token 过期</th><th>模型</th><th class="col-switch">启用</th><th class="col-degraded">降智</th><th class="col-actions">操作</th><th>密码</th><th class="col-tag">标签</th><th>XAI User ID</th><th class="col-auth">Auth Mode</th><th class="col-time">创建时间</th></tr></thead><tbody id="account-rows"></tbody></table><div id="empty" class="empty">暂无 Grok 账号，点击右上角开始登录。</div><div class="pager" id="pager"></div></div>
+  <div class="scroll-float-btns" id="scroll-float-btns">
+    <button type="button" class="scroll-btn" id="scroll-to-top" title="回到顶部" aria-label="回到顶部">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>
+    </button>
+    <button type="button" class="scroll-btn" id="scroll-to-bottom" title="回到底部" aria-label="回到底部">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+    </button>
+  </div>
 </main></div>
 <script>
+document.getElementById('scroll-to-top').addEventListener('click',()=>window.scrollTo({top:0,behavior:'smooth'}));
+document.getElementById('scroll-to-bottom').addEventListener('click',()=>window.scrollTo({top:Math.max(document.body.scrollHeight,document.documentElement.scrollHeight),behavior:'smooth'}));
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function fmtTime(v){if(!v)return '-';const d=new Date(v);if(!d||isNaN(d.getTime())||d.getFullYear()<2000)return '-';return d.toLocaleString('zh-CN',{hour12:false})}
 function modelArray(a){const m=a.models||{};return Array.isArray(m.data)?m.data:(Array.isArray(m.models)?m.models:[])}
@@ -346,11 +361,28 @@ function tagCell(a){return '<td class="tag-cell"><button class="tag-btn" title="
 // isInvalid 判断账号是否失效:refresh_error(需重新登录)、status_error 报 token 吊销/401、
 // 或没有有效的未过期 token(未知或已过期)。有效=登录了且 token 未过期。
 function isInvalid(a){if(a.refresh_error)return true;if(a.status_error&&/token_revoked|401/i.test(a.status_error))return true;const at=a.token_expires_at?new Date(a.token_expires_at):null;if(!at||isNaN(at.getTime())||at.getFullYear()<2000)return true;return at.getTime()<=Date.now()}
-const filters={email:'',tags:'',status:'',dateFrom:'',dateTo:''};
+const XAI_STATE_KEY='xai_state_v1';
+let savedXAIState={};
+try{savedXAIState=JSON.parse(localStorage.getItem(XAI_STATE_KEY)||'{}')}catch(e){}
+const filters=Object.assign({email:'',tags:'',status:'',dateFrom:'',dateTo:''},savedXAIState.filters||{});
+function saveXAIState(){
+  try{
+    localStorage.setItem(XAI_STATE_KEY,JSON.stringify({filters:filters,pageSize:pageSize}));
+  }catch(e){}
+}
+function initXAIFilterInputs(){
+  const setV=(id,v)=>{const el=document.getElementById(id);if(el&&v!==undefined)el.value=v};
+  setV('filter-email',filters.email);
+  setV('filter-tags',filters.tags);
+  setV('filter-status',filters.status);
+  setV('filter-date-from',filters.dateFrom);
+  setV('filter-date-to',filters.dateTo);
+}
+initXAIFilterInputs();
 function ymd(v){const d=v?new Date(v):null;if(!d||isNaN(d.getTime()))return '';const p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())}
 function applyFilters(list){const kw=filters.email.trim().toLowerCase();const tag=filters.tags.trim().toLowerCase();return list.filter(a=>{if(kw&&!(String(a.name||'').toLowerCase().includes(kw)||String(a.email||'').toLowerCase().includes(kw)))return false;if(tag&&!String(a.tags||'').toLowerCase().includes(tag))return false;if(filters.status==='ok'&&isInvalid(a))return false;if(filters.status==='bad'&&!isInvalid(a))return false;if(filters.dateFrom||filters.dateTo){const d=ymd(a.created_at);if(!d)return false;if(filters.dateFrom&&d<filters.dateFrom)return false;if(filters.dateTo&&d>filters.dateTo)return false}return true})}
 let allAccounts=[];let viewAccounts=[];const selectedIds=new Set();let webLoginId=null;let batchRunning=false;
-let currentPage=1;let pageSize=50;
+let currentPage=1;let pageSize=parseInt(savedXAIState.pageSize,10)||50;
 function currentPageIds(){const start=(currentPage-1)*pageSize;return viewAccounts.slice(start,start+pageSize).map(a=>String(a.id))}
 function selectedInOrder(){return allAccounts.filter(a=>selectedIds.has(String(a.id))).map(a=>String(a.id))}
 function selectedLoginIds(){return selectedInOrder().filter(id=>{const a=allAccounts.find(x=>String(x.id)===String(id));return a&&a.email&&a.password})}
@@ -379,7 +411,7 @@ function renderPager(total,maxPage,start,pageCount){
       '<span class="pager-cur">'+currentPage+' / '+maxPage+'</span>'+
       '<button id="page-next" type="button"'+(currentPage>=maxPage?' disabled':'')+'>下一页 ›</button>'+
       '<button id="page-last" type="button"'+(currentPage>=maxPage?' disabled':'')+'>末页 »</button>'+
-      '<select id="page-size">'+[10,20,50,100].map(n=>'<option value="'+n+'"'+(n===pageSize?' selected':'')+'>'+n+'/页</option>').join('')+'</select>'+
+      '<select id="page-size">'+[10,20,50,100,200,300].map(n=>'<option value="'+n+'"'+(n===pageSize?' selected':'')+'>'+n+'/页</option>').join('')+'</select>'+
     '</span>';
 }
 // renderAccounts 按当前过滤条件及分页渲染列表(默认 50 条/页)。
@@ -403,7 +435,7 @@ function onFilterChange(){
   filters.status=document.getElementById('filter-status').value;
   filters.dateFrom=document.getElementById('filter-date-from').value;
   filters.dateTo=document.getElementById('filter-date-to').value;
-  currentPage=1;selectedIds.clear();renderAccounts();
+  currentPage=1;selectedIds.clear();saveXAIState();renderAccounts();
 }
 // editTags 编辑单个账号标签(逗号或空格自便,后端只存字符串)。
 async function editTags(button){const id=button.dataset.tagId||'';if(!id)return;const next=prompt('标签',button.dataset.tags||'');if(next===null)return;const rsp=await fetch('/api/xai/accounts/'+encodeURIComponent(id)+'/tags',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tags:next.trim()})});if(!rsp.ok){alert('保存标签失败：'+await rsp.text());return}await loadAccounts()}
@@ -473,7 +505,7 @@ document.getElementById('pager').addEventListener('click',event=>{
 });
 document.getElementById('pager').addEventListener('change',event=>{
   const sel=event.target.closest('#page-size');if(!sel)return;
-  pageSize=parseInt(sel.value,10)||50;currentPage=1;selectedIds.clear();renderAccounts();
+  pageSize=parseInt(sel.value,10)||50;currentPage=1;selectedIds.clear();saveXAIState();renderAccounts();
 });
 document.addEventListener('change',e=>{const cb=e.target.closest('.row-check');if(cb){const id=String(cb.dataset.selectId);if(cb.checked)selectedIds.add(id);else selectedIds.delete(id);updateSelectUI();return}if(e.target&&e.target.id==='select-all-page'){const on=e.target.checked;for(const id of currentPageIds()){if(on)selectedIds.add(id);else selectedIds.delete(id)}document.querySelectorAll('.row-check').forEach(x=>x.checked=selectedIds.has(String(x.dataset.selectId)));updateSelectUI();return}if(e.target&&['filter-status','filter-date-from','filter-date-to'].includes(e.target.id)){onFilterChange();return}});
 document.addEventListener('input',e=>{if(e.target&&(e.target.id==='filter-email'||e.target.id==='filter-tags'))onFilterChange()});

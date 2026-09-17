@@ -337,9 +337,11 @@ const grokPageStateJS = `(()=>{
   const val=s=>document.querySelector(s)?.value||'';
   const text=e=>String(e?.innerText||e?.textContent||e?.getAttribute?.('aria-label')||'').replace(/\s+/g,' ').trim();
   const oauthForm=document.querySelector('form input[name="client_id"]')?.closest('form')||null;
+  const consentClientID=document.querySelector('input[name="client_id"]')?.value||new URLSearchParams(location.search).get('client_id')||'';
   const form=document.querySelector('form');
   const clickable=[...document.querySelectorAll('button,a,input[type=submit],input[type=button],[role="button"]')].filter(e=>!e.disabled&&vis(e));
   const formButtons=oauthForm?[...oauthForm.querySelectorAll('button,input[type=submit],input[type=button],[role="button"]')].filter(b=>!b.disabled&&vis(b)):[];
+  const consentButtons=(oauthForm?[...oauthForm.querySelectorAll('button,input[type=submit],input[type=button],[role="button"]')]:clickable).filter(e=>!e.disabled&&vis(e));
   const consentAllow=clickable.find(e=>/允许|allow|authorize|continue|同意|继续/i.test(text(e)));
   const emailChoice=clickable.find(e=>e.matches('button[data-testid="continue-with-email"]'))||clickable.find(e=>/(使用)?邮箱登录|email login|login with email|continue with email|sign in with email/i.test(text(e)));
   const emailInput=document.querySelector('input[data-testid="email"],input[name="email"][type="email"],input[type="email"],input[autocomplete="email"]');
@@ -356,9 +358,11 @@ const grokPageStateJS = `(()=>{
     hasSubmit:!!submitButton,
     hasTurnstile:!!document.querySelector('input[name="cf-turnstile-response"],iframe[src*="challenges.cloudflare.com"],.cf-turnstile'),
     turnstileValue:val('input[name="cf-turnstile-response"]'),
-    hasConsentForm:!!oauthForm,
-    consentClientID:oauthForm?.querySelector('input[name="client_id"]')?.value||'',
-    consentButtonCount:formButtons.length,
+    // xAI 新版授权页可能没有旧版 <form><input name=client_id>，client_id 只在 URL query 里。
+    // 只要还停在 /oauth2/consent 且页面上有可点击授权按钮，就必须继续点击「允许」，不能误判成已提交。
+    hasConsentForm:!!oauthForm || (location.pathname.toLowerCase()==='/oauth2/consent' && consentButtons.length>0),
+    consentClientID:consentClientID,
+    consentButtonCount:formButtons.length || consentButtons.length,
     hasConsentAllow:!!consentAllow
   };
 })()`
@@ -448,24 +452,29 @@ func (m *grokWebLoginManager) fillXAIInput(ctx context.Context, d *gptDriver, fi
 }
 
 func (m *grokWebLoginManager) clickXAIConsentAllow(ctx context.Context, d *gptDriver) bool {
-	// 不按文字匹配。xAI 授权页在不同语言/地区下按钮文案会变，但布局稳定：
-	// 主体中部是权限列表，底部是一左一右两个大圆角操作按钮，右侧为同意/允许。
-	// 这里用 DOM + 坐标/尺寸/颜色结构定位右侧主按钮，避免依赖中文/英文文案。
+	// 优先按文字匹配（允许/Allow/Authorize/同意/继续等），其次用 DOM 结构兜底。
 	findAllow := `(()=>{
-  const vis=e=>{if(!e)return false;const r=e.getBoundingClientRect(),cs=getComputedStyle(e);return r.width>80&&r.height>30&&cs.display!=='none'&&cs.visibility!=='hidden'&&cs.pointerEvents!=='none'&&r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth};
+  const vis=e=>{if(!e)return false;const r=e.getBoundingClientRect(),cs=getComputedStyle(e);return r.width>20&&r.height>20&&cs.display!=='none'&&cs.visibility!=='hidden'&&cs.pointerEvents!=='none'&&r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth};
   const rect=e=>{const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,left:r.left,top:r.top,right:r.right,bottom:r.bottom,w:r.width,h:r.height}};
-  const oauth = document.querySelector('input[name="client_id"][value="b1a00492-073a-47ea-816f-4c329264a828"]') || document.querySelector('input[name="client_id"]');
-  if(!oauth) return null;
-  // 优先在授权页主内容区域内找大按钮，排除右上角 logout 和 cookie 弹窗。
+  const text=e=>String(e?.innerText||e?.textContent||e?.getAttribute?.('aria-label')||'').replace(/\s+/g,' ').trim();
+
+  // 1. 文字匹配优先
+  const textCandidates=[...document.querySelectorAll('button,input[type=submit],input[type=button],[role="button"]')]
+    .filter(vis)
+    .filter(e => !e.closest('#onetrust-consent-sdk') && !e.id?.includes('onetrust'))
+    .filter(e => /^(允许|allow|authorize|同意|继续|accept)$/i.test(text(e)) || /(允许|allow|authorize|同意)/i.test(text(e)));
+  if(textCandidates.length>0) return textCandidates[0];
+
+  // 2. 结构兜底
   const all=[...document.querySelectorAll('button,input[type=submit],input[type=button],[role="button"]')]
     .filter(vis)
+    .filter(e => !e.closest('#onetrust-consent-sdk') && !e.id?.includes('onetrust'))
     .map(e=>({e,...rect(e),cs:getComputedStyle(e)}))
-    .filter(o=>o.w>=180 && o.h>=38)
-    .filter(o=>o.y>innerHeight*0.45)       // 授权页底部操作区
-    .filter(o=>o.x>innerWidth*0.20 && o.x<innerWidth*0.80) // 主体居中，避开 cookie 右下角
+    .filter(o=>o.w>=50 && o.h>=28)
+    .filter(o=>o.y>innerHeight*0.45)
+    .filter(o=>o.x>innerWidth*0.20 && o.x<innerWidth*0.80)
     .filter(o=>o.y<innerHeight*0.92);
   if(!all.length) return null;
-  // 同一行底部操作区通常有两个按钮，选择更靠右的那个；若只有一个，则选择背景更深/最靠右者。
   all.sort((a,b)=> (b.y-a.y) || (b.x-a.x));
   const bottomY=all[0].y;
   const row=all.filter(o=>Math.abs(o.y-bottomY)<80).sort((a,b)=>a.x-b.x);
@@ -601,6 +610,16 @@ func (m *grokWebLoginManager) driveXAI(ctx context.Context, id string, d *gptDri
 					if time.Since(turnstileSeenAt) < 3500*time.Millisecond {
 						m.note(id, "等待 Cloudflare Turnstile 自动通过…")
 						sleepCtx(ctx, 1200*time.Millisecond)
+						continue
+					}
+					// 如果等了 15 秒还卡在 turnstile，先尝试提交一次密码（很多情况下验证已就绪只是未同步至隐藏框）
+					if time.Since(turnstileSeenAt) > 15*time.Second && (lastPasswordClick.IsZero() || time.Since(lastPasswordClick) > 10*time.Second) {
+						m.note(id, "Turnstile 耗时较长，尝试直接提交密码…")
+						if !d.mouseClickFind(ctx, grokSubmitButtonExpr) {
+							d.pressEnter(ctx)
+						}
+						lastPasswordClick = time.Now()
+						sleepCtx(ctx, 1500*time.Millisecond)
 						continue
 					}
 					if lastTurnstileClick.IsZero() || time.Since(lastTurnstileClick) > 6*time.Second {

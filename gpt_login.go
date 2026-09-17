@@ -1155,6 +1155,30 @@ func isPhoneTooManyRequestsRedText(text string) bool {
 	return false
 }
 
+// isPhoneAlreadyUsedRedText 严格精准匹配红字提示：
+// “该电话号码已被使用。请使用其他电话号码。”
+// 命中此红字后将号码标记为不可用，释放卡槽并继续下一个子任务。
+func isPhoneAlreadyUsedRedText(text string) bool {
+	if strings.Contains(text, "电话号码已被使用") ||
+		strings.Contains(text, "手机号码已被使用") ||
+		strings.Contains(text, "号码已被使用") {
+		return true
+	}
+	noSpace := strings.ReplaceAll(text, " ", "")
+	if strings.Contains(noSpace, "该电话号码已被使用") ||
+		strings.Contains(noSpace, "此电话号码已被使用") ||
+		strings.Contains(noSpace, "电话号码已被使用") ||
+		strings.Contains(noSpace, "号码已被使用") {
+		return true
+	}
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "phone number") &&
+		(strings.Contains(lower, "already been used") || strings.Contains(lower, "already in use") || strings.Contains(lower, "already linked")) {
+		return true
+	}
+	return false
+}
+
 var errCatPoolSMSUnavailable = errors.New("CatPool手机号无法接收短信")
 
 var gptPhoneCodeRE = regexp.MustCompile(`\b\d{6}\b`)
@@ -1224,10 +1248,15 @@ func (m *gptLoginManager) catPoolPhoneFlow(ctx context.Context, id string, d *gp
 	if isPhoneTooManyRequestsRedText(st.Text) {
 		return markDisabled("你请求手机验证的次数过多，请稍后再试(已停用)")
 	}
+	// 3) 精准匹配第四张图红字：该电话号码已被使用。请使用其他电话号码。 -> 标记为不可用
+	if isPhoneAlreadyUsedRedText(st.Text) {
+		return markUnavailable("该电话号码已被使用，请使用其他电话号码")
+	}
 
 	st = d.waitUntil(ctx, func(s gptState) bool {
 		return s.HasCodeInput || strings.Contains(s.URL, "consent") ||
-			isWhatsAppSwitchedRedText(s.Text) || isPhoneTooManyRequestsRedText(s.Text)
+			isWhatsAppSwitchedRedText(s.Text) || isPhoneTooManyRequestsRedText(s.Text) ||
+			isPhoneAlreadyUsedRedText(s.Text)
 	}, 30*time.Second, time.Second)
 	if strings.Contains(st.URL, "consent") {
 		return nil
@@ -1239,6 +1268,9 @@ func (m *gptLoginManager) catPoolPhoneFlow(ctx context.Context, id string, d *gp
 	}
 	if isPhoneTooManyRequestsRedText(st.Text) {
 		return markDisabled("你请求手机验证的次数过多，请稍后再试(已停用)")
+	}
+	if isPhoneAlreadyUsedRedText(st.Text) {
+		return markUnavailable("该电话号码已被使用，请使用其他电话号码")
 	}
 
 	if !st.HasCodeInput {

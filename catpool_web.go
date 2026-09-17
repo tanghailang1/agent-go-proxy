@@ -14,6 +14,11 @@ const catPoolHTML = `
 .sidebar-toggle{width:26px;height:26px;padding:0;border-radius:6px;border:1px solid var(--line);background:#fff;color:#667284;font-size:15px;font-weight:700;cursor:pointer;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center}
 .nav-item{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:8px;color:var(--text);font-weight:500;margin-bottom:4px;text-decoration:none;transition:background .15s}.nav-item:hover{background:#eef2fa}.nav-item.active{background:#eaf1ff;color:var(--blue);font-weight:600}.nav-icon{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;flex-shrink:0}.nav-icon svg{width:100%;height:100%;display:block}.nav-text{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .app.sidebar-collapsed .sidebar{width:58px!important;min-width:58px;max-width:58px;padding-left:10px;padding-right:10px}.app.sidebar-collapsed .brand{display:none}.app.sidebar-collapsed .nav-text{display:none}.app.sidebar-collapsed .nav-item{padding:9px 0;justify-content:center}.app.sidebar-collapsed .sidebar-toggle{transform:rotate(180deg)}.page{flex:1;min-width:0;padding:22px 28px 56px}.top{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.top h1{font-size:18px;margin:0;flex:1}button,input,select,textarea{border:1px solid var(--line);border-radius:7px;background:#fff;padding:0 12px;font:inherit;color:var(--text)}button,input,select{height:40px}textarea{width:100%;min-height:180px;padding:10px;resize:vertical}button{cursor:pointer}.btn-primary{background:var(--blue);color:#fff;border-color:var(--blue);font-weight:600}.btn-danger{color:var(--red);border-color:#f0babb}.panel{margin-top:18px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 3px #14203a0d;overflow:auto}.panel-head{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line)}.panel-head h2{margin:0;font-size:14px;flex:1}.hint{margin:5px 0 0;color:var(--muted);font-size:12px}.small{font-size:12px;color:var(--muted)}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.field{display:flex;flex-direction:column;gap:5px}.field label{font-size:12px;color:var(--muted)}.field.full{grid-column:1/-1}table{width:100%;border-collapse:collapse;min-width:760px}th,td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:middle}th{font-size:12px;color:var(--muted);font-weight:600;background:#fafbfd}.actions{display:flex;gap:7px;flex-wrap:wrap}.badge{display:inline-block;border-radius:999px;padding:2px 8px;font-size:12px;font-weight:600;background:#e9f7ef;color:var(--green)}.badge.off{background:#f1f3f6;color:#687080}.empty{text-align:center;padding:38px;color:var(--muted)}.modal{position:fixed;inset:0;background:#17203366;display:none;align-items:center;justify-content:center;padding:18px;z-index:5}.modal.show{display:flex}.dialog{width:min(660px,100%);background:#fff;border-radius:10px;box-shadow:0 18px 45px #11182733;padding:20px}.dialog h2{margin:0 0 16px;font-size:17px}.dialog-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}@media(max-width:760px){.sidebar{display:none}.page{padding:16px}.grid{grid-template-columns:1fr}}
+.scroll-float-btns{position:fixed;right:24px;bottom:28px;z-index:99;display:flex;flex-direction:column;gap:8px}
+.scroll-btn{width:38px;height:38px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:#fff;border:1px solid var(--line);color:var(--muted);box-shadow:0 3px 12px rgba(20,30,50,0.12);cursor:pointer;transition:all .18s ease}
+.scroll-btn:hover{background:var(--blue);border-color:var(--blue);color:#fff;box-shadow:0 4px 16px rgba(47,111,237,0.35);transform:translateY(-2px)}
+.scroll-btn:active{transform:translateY(0)}
+.scroll-btn svg{width:16px;height:16px;display:block}
 </style></head><body><div class="app" id="app"><aside class="sidebar"><div class="brand-row"><div class="brand"><span class="brand-logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5Z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg></span><span class="brand-text">AGENT<span class="brand-sub">-GO-</span>PROXY</span></div><button class="sidebar-toggle" id="sidebar-toggle" type="button" title="收起/展开侧栏">‹</button></div><nav>
       <a class="nav-item" href="/"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="5" x="14" y="3" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="9" x="14" y="12" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="5" x="3" y="16" rx="1" fill="#2563eb" fill-opacity="0.16"/></svg></span><span class="nav-text">Dashboard</span></a>
       <a class="nav-item" href="/api-keys"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5" fill="#f59e0b" fill-opacity="0.16"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3"/></svg></span><span class="nav-text">API Key</span></a>
@@ -26,28 +31,176 @@ const catPoolHTML = `
       <a class="nav-item" href="/herosms"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#e056fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/><path d="M9 7h6"/><path d="M9 11h6"/></svg></span><span class="nav-text">HeroSMS</span></a>
 <a class="nav-item active" href="/catpool"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h7l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a3 3 0 0 1 3-3Z" fill="#dbeafe" stroke="#2563eb" stroke-width="1.8"/><path d="M15 3v4h4" stroke="#2563eb" stroke-width="1.8"/><rect x="8" y="11" width="8" height="6" rx="1" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/><path d="M10 13h4M10 15h4" stroke="#0d9488" stroke-width="1.3"/></svg></span><span class="nav-text">CatPool</span></a>
       
-    </nav></aside><main class="page"><div class="top"><h1>CatPool</h1><button class="btn-primary" id="add-device">+ 新增设备</button></div><p class="hint">维护设备连接信息和 SIM 卡槽映射；短信网页请求确认后，会基于此映射读取指定卡槽验证码。</p><section class="panel"><div class="panel-head"><h2>设备列表</h2><select id="device-status-filter"><option value="all">全部</option><option value="enabled" selected>启用</option><option value="disabled">禁用</option></select></div><table><thead><tr><th>名称</th><th>管理地址</th><th>用户名</th><th>状态</th><th>登录会话</th><th>更新时间</th><th>操作</th></tr></thead><tbody id="device-rows"></tbody></table><div class="empty" id="device-empty">正在加载设备…</div></section><section class="panel"><div class="panel-head"><h2>手机号池</h2><button class="btn-primary" id="import-numbers">导入手机号</button></div><div class="small" style="padding:10px 18px">导入格式：每行一条，使用逗号、中文逗号、Tab 或竖线分隔，例如：<code>+233241234567,1D</code>。重复的手机号或卡槽会更新原映射。</div><table><thead><tr><th>设备</th><th>手机号</th><th>卡槽</th><th>国家</th><th>OTP</th><th>状态</th><th>失败原因</th><th>更新时间</th><th>操作</th></tr></thead><tbody id="number-rows"></tbody></table><div class="empty" id="number-empty">请选择设备以查看号码映射。</div></section><section class="panel"><div class="panel-head"><h2>测试设备短信预览 <strong id="sms-device-name" style="color:#111827;font-weight:800"></strong></h2><span class="small">点击设备行的“读取短信”后显示；仅读取，不会清空设备短信。</span></div><table><thead><tr><th>端口</th><th>发件人</th><th>时间</th><th>短信内容</th></tr></thead><tbody id="sms-rows"></tbody></table><div class="empty" id="sms-empty">尚未读取短信。</div></section></main></div><div class="modal" id="device-modal"><form class="dialog" id="device-form"><h2 id="device-title">新增CatPool</h2><div class="grid"><div class="field"><label>设备名称</label><input id="name" required maxlength="128"></div><div class="field"><label>管理地址</label><input id="base-url" required placeholder="http://192.168.0.17"></div><div class="field"><label>后台用户名（可留空）</label><input id="username"></div><div class="field"><label>后台密码（编辑时留空则不改）</label><input id="password" type="password"></div><div class="field full"><label><input id="enabled" type="checkbox" checked style="height:auto"> 启用此设备</label></div></div><div class="dialog-foot"><button type="button" data-close="device-modal">取消</button><button class="btn-primary" type="submit">保存</button></div></form></div><div class="modal" id="import-modal"><form class="dialog" id="import-form"><h2>导入手机号与卡槽</h2><div class="field"><label>导入到设备</label><select id="import-device" required><option value="">请选择设备</option></select></div><div class="field"><label>手机号,卡槽</label><textarea id="import-rows" required placeholder="+233241234567,1D&#10;+233251234568,2A"></textarea></div><div class="dialog-foot"><button type="button" data-close="import-modal">取消</button><button class="btn-primary" type="submit">导入</button></div></form></div><script>
-const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),fmt=v=>v?new Date(v).toLocaleString('zh-CN',{hour12:false}):'-';let devices=[],numbers=[],smsMessages=[],editing=null,deviceStatusFilter='enabled',smsDeviceName='';const app=$('#app');if(localStorage.getItem('sidebarCollapsed')==='1')app.classList.add('sidebar-collapsed');$('#sidebar-toggle').onclick=()=>{app.classList.toggle('sidebar-collapsed');localStorage.setItem('sidebarCollapsed',app.classList.contains('sidebar-collapsed')?'1':'0')};async function api(url,opts={}){const r=await fetch(url,{headers:{'Content-Type':'application/json'},...opts});if(!r.ok)throw new Error(await r.text());return r.json()}function authLabel(d){const t=d.auth_expires_at?new Date(d.auth_expires_at):null;if(t&&!isNaN(t)&&t.getTime()>Date.now())return '<span class="badge">已登录</span><div class="small">至 '+fmt(d.auth_expires_at)+'</div>';return '<span class="badge off">未登录</span>'}function renderDevices(){const rows=$('#device-rows'),empty=$('#device-empty');const visible=devices.filter(d=>deviceStatusFilter==='all'||(deviceStatusFilter==='enabled'?d.enabled:!d.enabled));rows.innerHTML=visible.map(d=>'<tr><td>'+esc(d.name)+'</td><td><a href="'+esc(d.base_url)+'" target="_blank" rel="noreferrer">'+esc(d.base_url)+'</a></td><td>'+esc(d.username||'-')+'</td><td><span class="badge '+(d.enabled?'':'off')+'">'+(d.enabled?'已启用':'已停用')+'</span></td><td>'+authLabel(d)+'</td><td>'+fmt(d.updated_at)+'</td><td><div class="actions"><button data-login="'+d.id+'">登录</button><button data-test="'+d.id+'">测试连接</button><button data-sms="'+d.id+'">读取短信</button><button data-toggle-device="'+d.id+'">'+(d.enabled?'禁用':'启用')+'</button><button data-edit="'+d.id+'">编辑</button><button class="btn-danger" data-delete-device="'+d.id+'">删除</button></div></td></tr>').join('');empty.textContent=devices.length?'没有符合筛选条件的设备。':'正在加载设备…';empty.style.display=visible.length?'none':'block';const numberDevice=$('#number-device');if(numberDevice){const selected=numberDevice.value;numberDevice.innerHTML='<option value="">请选择设备</option><option value="all">全部设备</option>'+devices.map(d=>'<option value="'+d.id+'">'+esc(d.name)+'</option>').join('');numberDevice.value=selected}const importDevice=$('#import-device');if(importDevice){const selectedImport=importDevice.value;importDevice.innerHTML='<option value="">请选择设备</option>'+devices.map(d=>'<option value="'+d.id+'">'+esc(d.name)+'</option>').join('');importDevice.value=selectedImport}}function renderSMS(){const rows=$('#sms-rows'),empty=$('#sms-empty'),nameEl=$('#sms-device-name');if(nameEl)nameEl.textContent=smsDeviceName?'（'+smsDeviceName+'）':'';rows.innerHTML=smsMessages.map(m=>'<tr><td>'+esc(m.slot)+'</td><td>'+esc(m.sender||'-')+'</td><td>'+esc(m.received||'-')+'</td><td>'+esc(m.content)+'</td></tr>').join('');empty.style.display=smsMessages.length?'none':'block'}function renderNumbers(){const rows=$('#number-rows'),empty=$('#number-empty'),deviceID=$('#number-device').value;rows.innerHTML=numbers.map(n=>'<tr><td>'+esc(n.device_name||'-')+'</td><td>'+esc(n.phone)+'</td><td>'+esc(n.slot)+'</td><td>'+esc(n.country||'-')+'</td><td>'+(n.otp?'<strong style="color:var(--blue);font-family:monospace;font-size:13px">'+esc(n.otp)+'</strong>':'-')+'</td><td><span class="badge '+(n.enabled?'':'off')+'">'+(n.enabled?'已启用':'已停用')+'</span></td><td>'+(n.unavailable_reason?'<span class="small catpool-status-note" style="color:var(--red)" title="'+esc(n.unavailable_reason)+'">'+esc(n.unavailable_reason)+'</span>':'-')+'</td><td>'+fmt(n.updated_at)+'</td><td><button class="btn-danger" data-delete-number="'+n.id+'">删除</button></td></tr>').join('');empty.textContent=deviceID?(numbers.length?'':'暂无符合条件的手机号。'):'请选择设备以查看号码映射。';empty.style.display=numbers.length?'none':'block'}async function loadDevices(){devices=(await api('/api/catpool/devices')).devices||[];renderDevices()}async function loadNumbers(){const numberDevice=$('#number-device'),id=numberDevice?numberDevice.value:'';if(!id){numbers=[];renderNumbers();return}numbers=(await api('/api/catpool/numbers'+(id==='all'?'':'?device_id='+id))).numbers||[];renderNumbers()}function openDevice(d){editing=d||null;$('#device-title').textContent=d?'编辑CatPool':'新增CatPool';$('#name').value=d?.name||'';$('#base-url').value=d?.base_url||'http://192.168.0.17';$('#username').value=d?.username||'';$('#password').value='';$('#enabled').checked=d?d.enabled:true;$('#device-modal').classList.add('show')}$('#add-device').onclick=()=>openDevice();$('#device-status-filter').onchange=e=>{deviceStatusFilter=e.target.value;renderDevices()};window.bindCatPoolNumberControls=()=>{const numberDevice=$('#number-device');if(numberDevice)numberDevice.onchange=loadNumbers;const importButton=$('#import-numbers');if(importButton)importButton.onclick=()=>{const currentDevice=$('#number-device'),importDevice=$('#import-device');if(importDevice){importDevice.innerHTML='<option value="">请选择设备</option>'+devices.map(d=>'<option value="'+d.id+'">'+esc(d.name)+'</option>').join('');importDevice.value=(currentDevice&&currentDevice.value&&currentDevice.value!=='all')?currentDevice.value:''}$('#import-rows').value='';$('#import-modal').classList.add('show')}};window.bindCatPoolNumberControls();document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$('#'+b.dataset.close).classList.remove('show'));$('#device-form').onsubmit=async e=>{e.preventDefault();const b={name:$('#name').value.trim(),base_url:$('#base-url').value.trim(),username:$('#username').value.trim(),password:$('#password').value,enabled:$('#enabled').checked};try{await api(editing?'/api/catpool/devices/'+editing.id:'/api/catpool/devices',{method:editing?'PUT':'POST',body:JSON.stringify(b)});$('#device-modal').classList.remove('show');await loadDevices()}catch(err){alert('保存失败：'+err.message)}};$('#import-form').onsubmit=async e=>{e.preventDefault();try{const r=await api('/api/catpool/numbers/import',{method:'POST',body:JSON.stringify({device_id:+$('#import-device').value,rows:$('#import-rows').value.split(/\r?\n/)})});$('#import-modal').classList.remove('show');await loadNumbers();alert('已导入 '+r.count+' 条映射')}catch(err){alert('导入失败：'+err.message)}};document.addEventListener('click',async e=>{const id=+(e.target.dataset.login||e.target.dataset.test||e.target.dataset.sms||e.target.dataset.toggleDevice||e.target.dataset.edit||e.target.dataset.deleteDevice||e.target.dataset.deleteNumber||0);if(!id)return;if(e.target.dataset.login){const button=e.target,old=button.textContent;button.disabled=true;button.textContent='登录中…';try{const result=await api('/api/catpool/devices/'+id+'/login',{method:'POST'});await loadDevices();alert(result.message)}catch(err){alert('登录失败：'+err.message)}finally{button.disabled=false;button.textContent=old}return}if(e.target.dataset.sms){const button=e.target,old=button.textContent,device=devices.find(d=>d.id===id);button.disabled=true;button.textContent='读取中…';button.classList.add('is-loading');try{smsDeviceName=device?device.name:'';smsMessages=(await api('/api/catpool/devices/'+id+'/sms')).messages||[];renderSMS();alert('读取完成：共 '+smsMessages.length+' 条有内容的短信')}catch(err){alert('读取失败：'+err.message)}finally{button.disabled=false;button.textContent=old;button.classList.remove('is-loading')}return}if(e.target.dataset.toggleDevice){const device=devices.find(d=>d.id===id),button=e.target;if(!device)return;const old=button.textContent;button.disabled=true;button.textContent=device.enabled?'禁用中…':'启用中…';try{await api('/api/catpool/devices/'+id,{method:'PUT',body:JSON.stringify({name:device.name,base_url:device.base_url,username:device.username,enabled:!device.enabled})});await loadDevices();await loadNumbers()}catch(err){alert('切换状态失败：'+err.message)}finally{button.disabled=false;button.textContent=old}return}if(e.target.dataset.edit)return openDevice(devices.find(d=>d.id===id));if(e.target.dataset.deleteDevice){if(confirm('删除设备也不会删除号码映射，确定继续吗？'))try{await api('/api/catpool/devices/'+id,{method:'DELETE'});await loadDevices();await loadNumbers()}catch(err){alert('删除失败：'+err.message)}return}if(e.target.dataset.deleteNumber){if(confirm('删除此手机号映射？'))try{await api('/api/catpool/numbers/'+id,{method:'DELETE'});await loadNumbers()}catch(err){alert('删除失败：'+err.message)}return}if(e.target.dataset.test){const button=e.target,old=button.textContent;button.disabled=true;button.textContent='测试中…';button.classList.add('is-loading');try{const r=await api('/api/catpool/devices/'+id+'/test',{method:'POST'});alert(r.message)}catch(err){alert(err.message)}finally{button.disabled=false;button.textContent=old;button.classList.remove('is-loading')}}});loadDevices().then(loadNumbers).catch(e=>alert('加载失败：'+e.message));
+    </nav></aside><main class="page"><div class="top"><h1>CatPool</h1><button class="btn-primary" id="add-device">+ 新增设备</button></div><p class="hint">维护设备连接信息和 SIM 卡槽映射；短信网页请求确认后，会基于此映射读取指定卡槽验证码。</p><section class="panel"><div class="panel-head"><h2>设备列表</h2><select id="device-status-filter"><option value="all">全部</option><option value="enabled" selected>启用</option><option value="disabled">禁用</option></select></div><table><thead><tr><th>名称</th><th>管理地址</th><th>用户名</th><th>状态</th><th>登录会话</th><th>更新时间</th><th>操作</th></tr></thead><tbody id="device-rows"></tbody></table><div class="empty" id="device-empty">正在加载设备…</div></section><section class="panel"><div class="panel-head"><h2>手机号池</h2><button class="btn-primary" id="import-numbers">导入手机号</button></div><div class="small" style="padding:10px 18px">导入格式：每行一条，支持空格、逗号、Tab 分隔；支持卡槽在前（如 <code>4.01 +201154128943</code>）或在后（如 <code>+201154128943 04A</code>）；<code>4.01</code> 自动规范化为 <code>04A</code>。</div><table><thead><tr><th>设备</th><th>手机号</th><th>卡槽</th><th>国家</th><th>OTP</th><th>状态</th><th>失败原因</th><th id="th-catpool-updated" style="cursor:pointer;user-select:none;white-space:nowrap" title="点击切换按更新时间排序">更新时间 <span id="sort-updated-arrow" style="font-size:11px;color:var(--blue);margin-left:4px"></span></th><th>操作</th></tr></thead><tbody id="number-rows"></tbody></table><div class="empty" id="number-empty">请选择设备以查看号码映射。</div></section><section class="panel"><div class="panel-head"><h2>测试设备短信预览 <strong id="sms-device-name" style="color:#111827;font-weight:800"></strong></h2><span class="small">点击设备行的“读取短信”后显示；仅读取，不会清空设备短信。</span></div><table><thead><tr><th>端口</th><th>发件人</th><th>时间</th><th>短信内容</th></tr></thead><tbody id="sms-rows"></tbody></table><div class="empty" id="sms-empty">尚未读取短信。</div></section></main><div class="scroll-float-btns" id="scroll-float-btns"><button type="button" class="scroll-btn" id="scroll-to-top" title="回到顶部" aria-label="回到顶部"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg></button><button type="button" class="scroll-btn" id="scroll-to-bottom" title="回到底部" aria-label="回到底部"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button></div></div><div class="modal" id="device-modal"><form class="dialog" id="device-form"><h2 id="device-title">新增CatPool</h2><div class="grid"><div class="field"><label>设备名称</label><input id="name" required maxlength="128"></div><div class="field"><label>管理地址</label><input id="base-url" required placeholder="http://192.168.0.17"></div><div class="field"><label>后台用户名（可留空）</label><input id="username"></div><div class="field"><label>后台密码（编辑时留空则不改）</label><input id="password" type="password"></div><div class="field full"><label><input id="enabled" type="checkbox" checked style="height:auto"> 启用此设备</label></div></div><div class="dialog-foot"><button type="button" data-close="device-modal">取消</button><button class="btn-primary" type="submit">保存</button></div></form></div><div class="modal" id="import-modal"><form class="dialog" id="import-form"><h2>导入手机号与卡槽</h2><div class="field"><label>导入到设备</label><select id="import-device" required><option value="">请选择设备</option></select></div><div class="field"><label>手机号 与 卡槽（支持 4.01 +201154128943 等格式）</label><textarea id="import-rows" required placeholder="4.01 +201154128943&#10;5.01 +201119120957&#10;或 1117602278,38A"></textarea></div><div class="dialog-foot"><button type="button" data-close="import-modal">取消</button><button class="btn-primary" type="submit">导入</button></div></form></div><script>
+document.getElementById('scroll-to-top').addEventListener('click',()=>window.scrollTo({top:0,behavior:'smooth'}));
+document.getElementById('scroll-to-bottom').addEventListener('click',()=>window.scrollTo({top:Math.max(document.body.scrollHeight,document.documentElement.scrollHeight),behavior:'smooth'}));
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),fmt=v=>v?new Date(v).toLocaleString('zh-CN',{hour12:false}):'-';
+const CATPOOL_STATE_KEY='catpool_state_v1';
+let savedState={};
+try{savedState=JSON.parse(localStorage.getItem(CATPOOL_STATE_KEY)||'{}')}catch(e){}
+let devices=[],numbers=[],smsMessages=[],editing=null,deviceStatusFilter=savedState.deviceStatusFilter||'enabled',smsDeviceName='';
+const app=$('#app');
+if(localStorage.getItem('sidebarCollapsed')==='1')app.classList.add('sidebar-collapsed');
+$('#sidebar-toggle').onclick=()=>{app.classList.toggle('sidebar-collapsed');localStorage.setItem('sidebarCollapsed',app.classList.contains('sidebar-collapsed')?'1':'0')};
+window.saveCatPoolState=function(){
+  try{
+    const nd=$('#number-device');
+    const state={
+      deviceId:nd?nd.value:(savedState.deviceId||''),
+      keyword:window._catpoolKeyword||'',
+      country:window._catpoolCountry||'',
+      status:window._catpoolStatus||'',
+      pageSize:window._catpoolPageSize||50,
+      sortOrder:window._catpoolSortOrder||'',
+      sortOrderManual:!!window._catpoolSortOrderManual,
+      deviceStatusFilter:deviceStatusFilter||'enabled'
+    };
+    savedState=state;
+    localStorage.setItem(CATPOOL_STATE_KEY,JSON.stringify(state));
+  }catch(e){}
+};
+async function api(url,opts={}){const r=await fetch(url,{headers:{'Content-Type':'application/json'},...opts});if(!r.ok)throw new Error(await r.text());return r.json()}
+function authLabel(d){const t=d.auth_expires_at?new Date(d.auth_expires_at):null;if(t&&!isNaN(t)&&t.getTime()>Date.now())return '<span class="badge">已登录</span><div class="small">至 '+fmt(d.auth_expires_at)+'</div>';return '<span class="badge off">未登录</span>'}
+function renderDevices(){
+  const rows=$('#device-rows'),empty=$('#device-empty');
+  const visible=devices.filter(d=>deviceStatusFilter==='all'||(deviceStatusFilter==='enabled'?d.enabled:!d.enabled));
+  rows.innerHTML=visible.map(d=>'<tr><td>'+esc(d.name)+'</td><td><a href="'+esc(d.base_url)+'" target="_blank" rel="noreferrer">'+esc(d.base_url)+'</a></td><td>'+esc(d.username||'-')+'</td><td><span class="badge '+(d.enabled?'':'off')+'">'+(d.enabled?'已启用':'已停用')+'</span></td><td>'+authLabel(d)+'</td><td>'+fmt(d.updated_at)+'</td><td><div class="actions"><button data-login="'+d.id+'">登录</button><button data-test="'+d.id+'">测试连接</button><button data-sms="'+d.id+'">读取短信</button><button data-toggle-device="'+d.id+'">'+(d.enabled?'禁用':'启用')+'</button><button data-edit="'+d.id+'">编辑</button><button class="btn-danger" data-delete-device="'+d.id+'">删除</button></div></td></tr>').join('');
+  empty.textContent=devices.length?'没有符合筛选条件的设备。':'正在加载设备…';
+  empty.style.display=visible.length?'none':'block';
+  const numberDevice=$('#number-device');
+  if(numberDevice){
+    let selected=numberDevice.value;
+    if(!selected&&savedState&&savedState.deviceId!==undefined&&savedState.deviceId!==''){
+      selected=String(savedState.deviceId);
+    }
+    numberDevice.innerHTML='<option value="">请选择设备</option><option value="all">全部设备</option>'+devices.map(d=>'<option value="'+d.id+'">'+esc(d.name)+'</option>').join('');
+    if(selected){
+      numberDevice.value=selected;
+      if(numberDevice.value!==selected&&selected!=='all'){
+        numberDevice.value='';
+        window.saveCatPoolState();
+      }
+    }
+  }
+  const importDevice=$('#import-device');
+  if(importDevice){
+    const selectedImport=importDevice.value;
+    importDevice.innerHTML='<option value="">请选择设备</option>'+devices.map(d=>'<option value="'+d.id+'">'+esc(d.name)+'</option>').join('');
+    importDevice.value=selectedImport;
+  }
+}
+function renderSMS(){const rows=$('#sms-rows'),empty=$('#sms-empty'),nameEl=$('#sms-device-name');if(nameEl)nameEl.textContent=smsDeviceName?'（'+smsDeviceName+'）':'';rows.innerHTML=smsMessages.map(m=>'<tr><td>'+esc(m.slot)+'</td><td>'+esc(m.sender||'-')+'</td><td>'+esc(m.received||'-')+'</td><td>'+esc(m.content)+'</td></tr>').join('');empty.style.display=smsMessages.length?'none':'block'}
+function renderNumbers(){
+  if(window._catpoolRenderNumbers) return window._catpoolRenderNumbers();
+  const rows=$('#number-rows'),empty=$('#number-empty'),deviceID=$('#number-device')?.value||'';
+  rows.innerHTML=numbers.map(n=>'<tr><td>'+esc(n.device_name||'-')+'</td><td>'+esc(n.phone)+'</td><td>'+esc(n.slot)+'</td><td>'+esc(n.country||'-')+'</td><td>'+(n.otp?'<strong style="color:var(--blue);font-family:monospace;font-size:13px">'+esc(n.otp)+'</strong>':'-')+'</td><td><span class="badge '+(n.enabled?'':'off')+'">'+(n.enabled?'已启用':'已停用')+'</span></td><td>'+(n.unavailable_reason?'<span class="small catpool-status-note" style="color:var(--red)" title="'+esc(n.unavailable_reason)+'">'+esc(n.unavailable_reason)+'</span>':'-')+'</td><td>'+fmt(n.updated_at)+'</td><td><button class="btn-danger" data-delete-number="'+n.id+'">删除</button></td></tr>').join('');
+  empty.textContent=deviceID?(numbers.length?'':'暂无符合条件的手机号。'):'请选择设备以查看号码映射。';
+  empty.style.display=numbers.length?'none':'block';
+}
+async function loadDevices(){
+  devices=(await api('/api/catpool/devices')).devices||[];
+  renderDevices();
+}
+async function loadNumbers(){
+  const numberDevice=$('#number-device'),id=numberDevice?numberDevice.value:'';
+  if(!id){numbers=[];renderNumbers();return}
+  numbers=(await api('/api/catpool/numbers'+(id==='all'?'':'?device_id='+id))).numbers||[];
+  renderNumbers();
+}
+function openDevice(d){editing=d||null;$('#device-title').textContent=d?'编辑CatPool':'新增CatPool';$('#name').value=d?.name||'';$('#base-url').value=d?.base_url||'http://192.168.0.17';$('#username').value=d?.username||'';$('#password').value='';$('#enabled').checked=d?d.enabled:true;$('#device-modal').classList.add('show')}
+$('#add-device').onclick=()=>openDevice();
+const devFilterEl=$('#device-status-filter');
+if(devFilterEl){
+  devFilterEl.value=deviceStatusFilter;
+  devFilterEl.onchange=e=>{deviceStatusFilter=e.target.value;window.saveCatPoolState();renderDevices()};
+}
+window.bindCatPoolNumberControls=()=>{
+  const numberDevice=$('#number-device');
+  if(numberDevice){
+    numberDevice.onchange=()=>{
+      window.saveCatPoolState();
+      if(window._resetCatPoolPage) window._resetCatPoolPage();
+      loadNumbers();
+    };
+  }
+  const importButton=$('#import-numbers');
+  if(importButton){
+    importButton.onclick=()=>{
+      const currentDevice=$('#number-device'),importDevice=$('#import-device');
+      if(importDevice){
+        importDevice.innerHTML='<option value="">请选择设备</option>'+devices.map(d=>'<option value="'+d.id+'">'+esc(d.name)+'</option>').join('');
+        importDevice.value=(currentDevice&&currentDevice.value&&currentDevice.value!=='all')?currentDevice.value:'';
+      }
+      $('#import-rows').value='';
+      $('#import-modal').classList.add('show');
+    };
+  }
+};
+window.bindCatPoolNumberControls();
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$('#'+b.dataset.close).classList.remove('show'));
+$('#device-form').onsubmit=async e=>{e.preventDefault();const b={name:$('#name').value.trim(),base_url:$('#base-url').value.trim(),username:$('#username').value.trim(),password:$('#password').value,enabled:$('#enabled').checked};try{await api(editing?'/api/catpool/devices/'+editing.id:'/api/catpool/devices',{method:editing?'PUT':'POST',body:JSON.stringify(b)});$('#device-modal').classList.remove('show');await loadDevices()}catch(err){alert('保存失败：'+err.message)}};
+$('#import-form').onsubmit=async e=>{e.preventDefault();try{const r=await api('/api/catpool/numbers/import',{method:'POST',body:JSON.stringify({device_id:+$('#import-device').value,rows:$('#import-rows').value.split(/\r?\n/)})});$('#import-modal').classList.remove('show');await loadNumbers();alert('已导入 '+r.count+' 条映射')}catch(err){alert('导入失败：'+err.message)}};
+document.addEventListener('click',async e=>{
+  const id=+(e.target.dataset.login||e.target.dataset.test||e.target.dataset.sms||e.target.dataset.toggleDevice||e.target.dataset.edit||e.target.dataset.deleteDevice||e.target.dataset.deleteNumber||0);
+  if(!id)return;
+  if(e.target.dataset.login){const button=e.target,old=button.textContent;button.disabled=true;button.textContent='登录中…';try{const result=await api('/api/catpool/devices/'+id+'/login',{method:'POST'});await loadDevices();alert(result.message)}catch(err){alert('登录失败：'+err.message)}finally{button.disabled=false;button.textContent=old}return}
+  if(e.target.dataset.sms){const button=e.target,old=button.textContent,device=devices.find(d=>d.id===id);button.disabled=true;button.textContent='读取中…';button.classList.add('is-loading');try{smsDeviceName=device?device.name:'';smsMessages=(await api('/api/catpool/devices/'+id+'/sms')).messages||[];renderSMS();alert('读取完成：共 '+smsMessages.length+' 条有内容的短信')}catch(err){alert('读取失败：'+err.message)}finally{button.disabled=false;button.textContent=old;button.classList.remove('is-loading')}return}
+  if(e.target.dataset.toggleDevice){const device=devices.find(d=>d.id===id),button=e.target;if(!device)return;const old=button.textContent;button.disabled=true;button.textContent=device.enabled?'禁用中…':'启用中…';try{await api('/api/catpool/devices/'+id,{method:'PUT',body:JSON.stringify({name:device.name,base_url:device.base_url,username:device.username,enabled:!device.enabled})});await loadDevices();await loadNumbers()}catch(err){alert('切换状态失败：'+err.message)}finally{button.disabled=false;button.textContent=old}return}
+  if(e.target.dataset.edit)return openDevice(devices.find(d=>d.id===id));
+  if(e.target.dataset.deleteDevice){if(confirm('删除设备也不会删除号码映射，确定继续吗？'))try{await api('/api/catpool/devices/'+id,{method:'DELETE'});await loadDevices();await loadNumbers()}catch(err){alert('删除失败：'+err.message)}return}
+  if(e.target.dataset.deleteNumber){if(confirm('删除此手机号映射？'))try{await api('/api/catpool/numbers/'+id,{method:'DELETE'});await loadNumbers()}catch(err){alert('删除失败：'+err.message)}return}
+  if(e.target.dataset.test){const button=e.target,old=button.textContent;button.disabled=true;button.textContent='测试中…';button.classList.add('is-loading');try{const r=await api('/api/catpool/devices/'+id+'/test',{method:'POST'});alert(r.message)}catch(err){alert(err.message)}finally{button.disabled=false;button.textContent=old;button.classList.remove('is-loading')}}
+});
+loadDevices().then(loadNumbers).catch(e=>alert('加载失败：'+e.message));
 </script><script>
 (()=>{
   const countryOptions='<option value="">请选择国家</option><option value="加纳">加纳（+233）</option><option value="埃及">埃及（+20）</option><option value="喀麦隆">喀麦隆（+237）</option><option value="赞比亚">赞比亚（+260）</option><option value="刚果金">刚果金（+243）</option><option value="坦桑尼亚">坦桑尼亚（+255）</option><option value="贝宁">贝宁（+229）</option>';
   const numberPanel=document.querySelector('#number-rows')?.closest('section');
-  let numberPage=1,numberPageSize=50,numberKeyword='',numberCountry='',numberStatus='';
+  
+  let numberPage=1;
+  let numberPageSize=Number(savedState.pageSize)||50;
+  let numberKeyword=(savedState.keyword||'').toLowerCase();
+  let numberCountry=savedState.country||'';
+  let numberStatus=savedState.status||'';
+  let sortOrder=(savedState.sortOrder==='asc'||savedState.sortOrder==='desc')&&savedState.sortOrderManual ? savedState.sortOrder : '';
+  window._catpoolSortOrderManual=!!(savedState.sortOrderManual&&sortOrder);
+
+  window._catpoolKeyword=numberKeyword;
+  window._catpoolCountry=numberCountry;
+  window._catpoolStatus=numberStatus;
+  window._catpoolPageSize=numberPageSize;
+  window._catpoolSortOrder=sortOrder;
+  window._resetCatPoolPage=()=>{ numberPage=1; };
+
   if(numberPanel){
     const hint=numberPanel.querySelector('.small');
-    if(hint)hint.innerHTML='导入时选择一次国家；每行只填 <code>手机号,卡槽</code>。手机号可填本地 8–10 位数字，系统会自动补国际区号。';
+    if(hint)hint.innerHTML='支持空格/逗号/Tab 分隔，卡槽在前在后均可（如 <code>4.01 +201154128943</code>）；手机号带国际区号时可自动识别国家。';
     const filters=document.createElement('div');
     filters.className='catpool-number-filters';
     filters.innerHTML='<select id="number-device"><option value="">请选择设备</option><option value="all">全部设备</option></select><input id="catpool-number-search" placeholder="筛选手机号"><select id="catpool-number-country">'+countryOptions+'</select><select id="catpool-number-status"><option value="">全部状态</option><option value="available">未使用</option><option value="used">已使用</option><option value="unavailable">不可用</option><option value="no_sms">收不到短信</option><option value="disabled">已停用</option></select><button type="button" class="btn-primary" id="catpool-number-btn">查询</button><button type="button" id="catpool-number-clear">清空</button><span id="catpool-number-summary" class="small"></span>';
-    numberPanel.querySelector('table').insertAdjacentElement('beforebegin',filters);if(window.bindCatPoolNumberControls)window.bindCatPoolNumberControls();renderDevices();
+    numberPanel.querySelector('table').insertAdjacentElement('beforebegin',filters);
+
+    if(savedState.keyword) $('#catpool-number-search').value=savedState.keyword;
+    if(numberCountry) $('#catpool-number-country').value=numberCountry;
+    if(numberStatus) $('#catpool-number-status').value=numberStatus;
+
+    if(window.bindCatPoolNumberControls)window.bindCatPoolNumberControls();
+    renderDevices();
+
     const style=document.createElement('style');
-    style.textContent='.catpool-number-filters{display:flex;gap:8px;align-items:center;padding:10px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}.catpool-number-filters input,.catpool-number-filters select{height:34px;min-width:130px}.catpool-number-filters button{height:34px;padding:0 14px}.catpool-number-pager{display:flex;gap:8px;align-items:center;justify-content:flex-end;padding:10px 18px}.catpool-number-pager button{height:32px;padding:0 10px}.catpool-status-select{height:32px;padding:0 8px;min-width:88px}.catpool-status-note{display:inline-block;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}';
+    style.textContent='.catpool-number-filters{display:flex;gap:8px;align-items:center;padding:10px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}.catpool-number-filters input,.catpool-number-filters select{height:34px;min-width:130px}.catpool-number-filters button{height:34px;padding:0 14px}.catpool-number-pager{display:flex;gap:8px;align-items:center;justify-content:flex-end;padding:10px 18px}.catpool-number-pager button{height:32px;padding:0 10px}.catpool-status-select{height:32px;padding:0 8px;min-width:88px}.catpool-status-note{display:inline-block;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}#th-catpool-updated:hover{color:var(--blue)}';
     document.head.appendChild(style);
+
     const doSearch=async()=>{
       numberKeyword=$('#catpool-number-search').value.trim().toLowerCase();
       numberCountry=$('#catpool-number-country').value;
       numberStatus=$('#catpool-number-status').value;
       numberPage=1;
+      window._catpoolKeyword=numberKeyword;
+      window._catpoolCountry=numberCountry;
+      window._catpoolStatus=numberStatus;
+      window.saveCatPoolState();
+
       const btn=$('#catpool-number-btn');
       if(btn){btn.disabled=true;btn.textContent='查询中…'}
       try{
@@ -64,27 +217,71 @@ const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>
     $('#catpool-number-status').onchange=doSearch;
     $('#catpool-number-clear').onclick=()=>{
       numberKeyword=numberCountry=numberStatus='';
+      sortOrder='';
+      window._catpoolSortOrderManual=false;
+      window._catpoolSortOrder='';
       numberPage=1;
+      window._catpoolKeyword='';
+      window._catpoolCountry='';
+      window._catpoolStatus='';
       $('#catpool-number-search').value='';
       $('#catpool-number-country').value='';
       $('#catpool-number-status').value='';
+      window.saveCatPoolState();
       renderNumbers();
     };
   }
+
+  const thUpdated=$('#th-catpool-updated');
+  if(thUpdated){
+    thUpdated.onclick=()=>{
+      if(!sortOrder) sortOrder='desc';
+      else if(sortOrder==='desc') sortOrder='asc';
+      else sortOrder='';
+      window._catpoolSortOrderManual=!!sortOrder;
+      window._catpoolSortOrder = sortOrder;
+      numberPage = 1;
+      window.saveCatPoolState();
+      renderNumbers();
+    };
+  }
+
   const importRows=$('#import-rows');
   const importField=importRows?.closest('.field');
   if(importField){
     importField.insertAdjacentHTML('beforebegin','<div class="field"><label>国家</label><select id="import-country" required>'+countryOptions+'</select></div>');
-    importRows.previousElementSibling.textContent='手机号,卡槽';
-    importRows.placeholder='1117602278,38A\n1117602279,38B';
+    importRows.previousElementSibling.textContent='手机号 与 卡槽（支持 4.01 +201154128943 等格式）';
+    importRows.placeholder='4.01 +201154128943\n5.01 +201119120957\n或 1117602278,38A';
   }
-  window.renderNumbers=function(){
-    const rows=$('#number-rows'),empty=$('#number-empty'),deviceID=$('#number-device').value;
+
+  window._catpoolRenderNumbers=window.renderNumbers=function(){
+    const rows=$('#number-rows'),empty=$('#number-empty'),deviceID=$('#number-device')?.value||'';
     const hasTime=value=>!!value&&!String(value).startsWith('0001-01-01T00:00:00');
     const stateOf=n=>(!n.enabled?'disabled':(hasTime(n.used_at)?'used':(hasTime(n.unavailable_at)?'unavailable':(hasTime(n.no_sms_at)?'no_sms':(hasTime(n.reserved_at)?'reserved':'available')))));
-    const filtered=numbers.filter(n=>{const state=stateOf(n);return (!numberKeyword||String(n.phone).toLowerCase().includes(numberKeyword))&&(!numberCountry||n.country===numberCountry)&&(!numberStatus||state===numberStatus)});
-    const totalPages=Math.max(1,Math.ceil(filtered.length/numberPageSize));numberPage=Math.min(numberPage,totalPages);
+    
+    const filtered=numbers.filter(n=>{
+      const state=stateOf(n);
+      return (!numberKeyword||String(n.phone).toLowerCase().includes(numberKeyword))&&(!numberCountry||n.country===numberCountry)&&(!numberStatus||state===numberStatus);
+    });
+
+    if(sortOrder==='asc'||sortOrder==='desc'){
+      filtered.sort((a,b)=>{
+        const tA=a.updated_at?new Date(a.updated_at).getTime():0;
+        const tB=b.updated_at?new Date(b.updated_at).getTime():0;
+        return sortOrder==='asc' ? (tA-tB) : (tB-tA);
+      });
+    }
+
+    const arrowEl=$('#sort-updated-arrow');
+    if(arrowEl){
+      arrowEl.textContent=sortOrder==='asc' ? '▲ 升序' : (sortOrder==='desc' ? '▼ 降序' : '');
+    }
+
+    const totalPages=Math.max(1,Math.ceil(filtered.length/numberPageSize));
+    numberPage=Math.min(numberPage,totalPages);
+    if(numberPage<1) numberPage=1;
     const pageItems=filtered.slice((numberPage-1)*numberPageSize,numberPage*numberPageSize);
+
     rows.innerHTML=pageItems.map(n=>{
       const state=stateOf(n);
       const title=n.unavailable_reason?' title="'+esc(n.unavailable_reason)+'"':'';
@@ -109,14 +306,71 @@ const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>
         +'<td><button class="btn-danger" data-delete-number="'+n.id+'">删除</button></td>'
       +'</tr>';
     }).join('');
-    empty.textContent=deviceID?(filtered.length?'':'暂无符合条件的手机号。'):'请选择设备以查看号码映射。';empty.style.display=filtered.length?'none':'block';
-    let pager=numberPanel?.querySelector('.catpool-number-pager');if(!pager&&numberPanel){pager=document.createElement('div');pager.className='catpool-number-pager';numberPanel.querySelector('.empty').insertAdjacentElement('beforebegin',pager)}
-    if(pager)pager.innerHTML='<span class="small">'+filtered.length+' 条 · 每页</span><select id="catpool-page-size"><option value="50"'+(numberPageSize===50?' selected':'')+'>50</option><option value="100"'+(numberPageSize===100?' selected':'')+'>100</option></select><button type="button" id="catpool-page-prev" '+(numberPage<=1?'disabled':'')+'>上一页</button><span class="small">'+numberPage+' / '+totalPages+'</span><button type="button" id="catpool-page-next" '+(numberPage>=totalPages?'disabled':'')+'>下一页</button>';
+    empty.textContent=deviceID?(filtered.length?'':'暂无符合条件的手机号。'):'请选择设备以查看号码映射。';
+    empty.style.display=filtered.length?'none':'block';
+
+    let pager=numberPanel?.querySelector('.catpool-number-pager');
+    if(!pager&&numberPanel){
+      pager=document.createElement('div');
+      pager.className='catpool-number-pager';
+      numberPanel.querySelector('.empty').insertAdjacentElement('beforebegin',pager);
+    }
+    const pageSizes=[10,20,50,100,200,300];
+    const sizeOptions=pageSizes.map(sz=>'<option value="'+sz+'"'+(numberPageSize===sz?' selected':'')+'>'+sz+'</option>').join('');
+    if(pager)pager.innerHTML='<span class="small">'+filtered.length+' 条 · 每页</span><select id="catpool-page-size">'+sizeOptions+'</select><button type="button" id="catpool-page-prev" '+(numberPage<=1?'disabled':'')+'>上一页</button><span class="small">'+numberPage+' / '+totalPages+'</span><button type="button" id="catpool-page-next" '+(numberPage>=totalPages?'disabled':'')+'>下一页</button>';
     $('#catpool-number-summary').textContent=filtered.length?'当前显示 '+pageItems.length+' / '+filtered.length+' 条':'';
-    $('#catpool-page-size').onchange=e=>{numberPageSize=+e.target.value;numberPage=1;renderNumbers()};$('#catpool-page-prev').onclick=()=>{numberPage--;renderNumbers()};$('#catpool-page-next').onclick=()=>{numberPage++;renderNumbers()};
+
+    $('#catpool-page-size').onchange=e=>{
+      numberPageSize=+e.target.value;
+      window._catpoolPageSize=numberPageSize;
+      numberPage=1;
+      window.saveCatPoolState();
+      renderNumbers();
+    };
+    $('#catpool-page-prev').onclick=()=>{
+      numberPage--;
+      renderNumbers();
+    };
+    $('#catpool-page-next').onclick=()=>{
+      numberPage++;
+      renderNumbers();
+    };
   };
-  $('#import-form').onsubmit=async e=>{e.preventDefault();try{const r=await api('/api/catpool/numbers/import',{method:'POST',body:JSON.stringify({device_id:+$('#import-device').value,country:$('#import-country').value,rows:$('#import-rows').value.split(/\r?\n/)})});$('#import-modal').classList.remove('show');await loadNumbers();let msg='导入完成：成功 '+r.count+' 条，失败 '+(r.failed||0)+' 条。';if(r.failures&&r.failures.length)msg+='\n\n失败详情：\n'+r.failures.map(x=>'· '+x).join('\n');alert(msg)}catch(err){alert('导入失败：'+err.message)}};
-  document.addEventListener('change',async e=>{const id=+(e.target.dataset.numberStatus||0);if(!id||e.target.value==='reserved')return;const select=e.target;select.disabled=true;try{await api('/api/catpool/numbers/'+id+'/status',{method:'PUT',body:JSON.stringify({status:select.value})});await loadNumbers()}catch(err){alert('修改状态失败：'+err.message);await loadNumbers().catch(()=>{})}finally{select.disabled=false}});
+
+  $('#import-form').onsubmit=async e=>{
+    e.preventDefault();
+    try{
+      const targetDevId=+$('#import-device').value;
+      const r=await api('/api/catpool/numbers/import',{method:'POST',body:JSON.stringify({device_id:targetDevId,country:$('#import-country').value,rows:$('#import-rows').value.split(/\r?\n/)})});
+      $('#import-modal').classList.remove('show');
+      const numberDevice=$('#number-device');
+      if(numberDevice && targetDevId){
+        numberDevice.value=targetDevId;
+        window.saveCatPoolState();
+      }
+      await loadNumbers();
+      let msg='导入完成：成功 '+r.count+' 条，失败 '+(r.failed||0)+' 条。';
+      if(r.failures&&r.failures.length)msg+='\n\n失败详情：\n'+r.failures.map(x=>'· '+x).join('\n');
+      alert(msg);
+    }catch(err){alert('导入失败：'+err.message)}
+  };
+
+  document.addEventListener('change',async e=>{
+    const id=+(e.target.dataset.numberStatus||0);
+    if(!id||e.target.value==='reserved')return;
+    const select=e.target;
+    select.disabled=true;
+    try{
+      await api('/api/catpool/numbers/'+id+'/status',{method:'PUT',body:JSON.stringify({status:select.value})});
+      await loadNumbers();
+    }catch(err){
+      alert('修改状态失败：'+err.message);
+      await loadNumbers().catch(()=>{});
+    }finally{
+      select.disabled=false;
+    }
+  });
+
   loadNumbers().catch(()=>{});
 })();
 

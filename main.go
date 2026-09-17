@@ -537,6 +537,7 @@ func main() {
 	router.Get("/api/routes", srv.handleAPIRoutesList)
 	router.Post("/api/routes", srv.handleAPIRouteCreate)
 	router.Put("/api/routes/{id}", srv.handleAPIRouteUpdate)
+	router.Post("/api/routes/{id}/test", srv.handleAPIRouteTest)
 	router.Post("/api/routes/{id}/toggle", srv.handleAPIRouteToggle)
 	router.Delete("/api/routes/{id}", srv.handleAPIRouteDelete)
 	router.Get("/api/chains", srv.handleAPIChainsList)
@@ -671,6 +672,10 @@ func main() {
 	router.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("ok"))
 	})
+	// /v1/* 是代理入口，必须显式注册为所有 HTTP 方法均可达。
+	// 不能只依赖 NotFound/MethodNotAllowed 回调，否则 chi 会让部分
+	// 已知方法（尤其 POST）在路由匹配阶段直接返回 404。
+	router.Handle("/v1/*", http.HandlerFunc(srv.ServeHTTP))
 	router.NotFound(srv.handleProxyFallback)
 	router.MethodNotAllowed(srv.handleProxyFallback)
 

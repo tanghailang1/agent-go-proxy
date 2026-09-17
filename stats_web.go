@@ -116,7 +116,8 @@ const dimLabel = {route:'路由',chain:'链式路由','api_key':'API Key',accoun
 const backHref = {route:'/routes',chain:'/chains','api_key':'/api-keys',account:'/openai',xai_account:'/xai',gemini_account:'/gemini'}[DIM] || '/';
 document.getElementById('back').href = backHref;
 document.getElementById('title').textContent = 'Token 消耗详情 · ' + dimLabel + (NAME ? ' · ' + NAME : ' #' + ID);
-let granularity = 'day';
+let granularity = localStorage.getItem('stats_granularity_v1') || 'day';
+document.querySelectorAll('#granularity button').forEach(x=>x.classList.toggle('on',x.dataset.g===granularity));
 const fmtInt = n => Number(n||0).toLocaleString('en-US');
 // fmtAxis:坐标轴刻度用紧凑写法(500M / 75M / 400K),避免大数字被画出左边界裁掉
 const fmtAxis = n => { n=Number(n||0); const a=Math.abs(n);
@@ -256,6 +257,7 @@ async function load(){
 document.getElementById('granularity').addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b)return;
   granularity=b.dataset.g;
+  try{localStorage.setItem('stats_granularity_v1',granularity)}catch(_){}
   [...document.querySelectorAll('#granularity button')].forEach(x=>x.classList.toggle('on',x===b));
   load().catch(()=>{});
 });
