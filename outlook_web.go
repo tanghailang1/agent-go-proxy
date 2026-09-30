@@ -423,6 +423,21 @@ const outlookHTML = `
     .scroll-btn:hover{background:var(--blue);border-color:var(--blue);color:#fff;box-shadow:0 4px 16px rgba(47,111,237,0.35);transform:translateY(-2px)}
     .scroll-btn:active{transform:translateY(0)}
     .scroll-btn svg{width:16px;height:16px;display:block}
+    .sticky-hscrollbar{position:fixed;bottom:0;height:12px;overflow-x:auto;overflow-y:hidden;z-index:95;background:rgba(248,250,252,.92);backdrop-filter:blur(4px);border-top:1px solid var(--line);box-shadow:0 -2px 10px rgba(15,23,42,.07);display:none}
+    .sticky-hscrollbar::-webkit-scrollbar,.panel::-webkit-scrollbar{height:10px}
+    .sticky-hscrollbar::-webkit-scrollbar-track,.panel::-webkit-scrollbar-track{background:#f1f5f9}
+    .sticky-hscrollbar::-webkit-scrollbar-thumb,.panel::-webkit-scrollbar-thumb{background:#94a3b8;border-radius:5px;border:2px solid #f1f5f9}
+    .sticky-hscrollbar::-webkit-scrollbar-thumb:hover,.panel::-webkit-scrollbar-thumb:hover{background:#64748b}
+    .sticky-hscrollbar-inner{height:1px}
+    .account-cell{display:flex;flex-direction:column;gap:2px}
+    .account-row{display:inline-flex;align-items:center;gap:6px}
+    .account-link{color:var(--blue);text-decoration:none;font-weight:600}
+    .account-link:hover{text-decoration:underline}
+    .copy-email-btn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;min-width:20px;padding:0;margin:0;border-radius:4px;border:1px solid var(--line);background:#fff;color:var(--muted);cursor:pointer;transition:all .15s ease}
+    .copy-email-btn:hover{color:var(--blue);border-color:#93c5fd;background:#eff6ff}
+    .copy-email-btn:active{transform:scale(.92)}
+    .copy-email-btn.copied{color:var(--green);border-color:#86efac;background:#f0fdf4}
+    .copy-email-btn svg{width:12px;height:12px;display:block}
   </style>
 </head>
 <body>
@@ -430,7 +445,7 @@ const outlookHTML = `
   <aside class="sidebar">
     <div class="brand-row"><div class="brand"><span class="brand-logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5Z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg></span><span class="brand-text">AGENT<span class="brand-sub">-GO-</span>PROXY</span></div><button class="sidebar-toggle" id="sidebar-toggle" type="button" title="收起/展开侧栏">‹</button></div>
     <nav>
-      <a class="nav-item" href="/"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="5" x="14" y="3" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="9" x="14" y="12" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="5" x="3" y="16" rx="1" fill="#2563eb" fill-opacity="0.16"/></svg></span><span class="nav-text">Dashboard</span></a>
+      <a class="nav-item" href="/dashboard"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15l3.5-3.5"/><circle cx="12" cy="15" r="2" fill="#4f46e5"/><path d="M20.2 15a8.2 8.2 0 1 0-16.4 0" fill="#4f46e5" fill-opacity="0.16"/><path d="M4 19h16"/></svg></span><span class="nav-text">仪表盘</span></a>
       <a class="nav-item" href="/api-keys"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5" fill="#f59e0b" fill-opacity="0.16"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3"/></svg></span><span class="nav-text">API Key</span></a>
       <a class="nav-item" href="/chains"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#0891b2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/></svg></span><span class="nav-text">链式代理</span></a>
       <a class="nav-item" href="/routes"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#7c3aed" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3" fill="#7c3aed" fill-opacity="0.16"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3" fill="#7c3aed" fill-opacity="0.16"/></svg></span><span class="nav-text">路由</span></a>
@@ -440,6 +455,7 @@ const outlookHTML = `
       <a class="nav-item active" href="/outlook"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#0078d4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg></span><span class="nav-text">OUTLOOK</span></a>
       <a class="nav-item" href="/herosms"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#e056fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/><path d="M9 7h6"/><path d="M9 11h6"/></svg></span><span class="nav-text">HeroSMS</span></a>
 <a class="nav-item" href="/catpool"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h7l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a3 3 0 0 1 3-3Z" fill="#dbeafe" stroke="#2563eb" stroke-width="1.8"/><path d="M15 3v4h4" stroke="#2563eb" stroke-width="1.8"/><rect x="8" y="11" width="8" height="6" rx="1" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/><path d="M10 13h4M10 15h4" stroke="#0d9488" stroke-width="1.3"/></svg></span><span class="nav-text">CatPool</span></a>
+      <a class="nav-item" href="/conversations"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" fill="#2563eb" fill-opacity="0.16"/><path d="M8 9h8"/><path d="M8 13h5"/></svg></span><span class="nav-text">对话日志</span></a>
     </nav>
   </aside>
   <main class="page">
@@ -501,6 +517,9 @@ const outlookHTML = `
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
     </button>
   </div>
+  <div class="sticky-hscrollbar" id="sticky-hscrollbar">
+    <div class="sticky-hscrollbar-inner" id="sticky-hscrollbar-inner"></div>
+  </div>
 </div>
 <div class="modal-mask" id="modal-mask">
   <div class="modal">
@@ -536,7 +555,54 @@ document.getElementById('scroll-to-top').addEventListener('click',()=>window.scr
 document.getElementById('scroll-to-bottom').addEventListener('click',()=>window.scrollTo({top:Math.max(document.body.scrollHeight,document.documentElement.scrollHeight),behavior:'smooth'}));
 const appEl=document.querySelector('.app');
 if(localStorage.getItem('sidebarCollapsed')==='1')appEl.classList.add('sidebar-collapsed');
-document.getElementById('sidebar-toggle').addEventListener('click',()=>{appEl.classList.toggle('sidebar-collapsed');localStorage.setItem('sidebarCollapsed',appEl.classList.contains('sidebar-collapsed')?'1':'0')});
+document.getElementById('sidebar-toggle').addEventListener('click',()=>{
+  appEl.classList.toggle('sidebar-collapsed');
+  localStorage.setItem('sidebarCollapsed',appEl.classList.contains('sidebar-collapsed')?'1':'0');
+  setTimeout(updateStickyHScrollbar,180);
+});
+const stickyBar=document.getElementById('sticky-hscrollbar');
+const stickyBarInner=document.getElementById('sticky-hscrollbar-inner');
+let isSyncingBar=false,isSyncingPanel=false;
+function updateStickyHScrollbar(){
+  const panel=document.querySelector('.panel');
+  if(!stickyBar||!stickyBarInner||!panel)return;
+  const rect=panel.getBoundingClientRect();
+  const hasHScroll=panel.scrollWidth>panel.clientWidth+1;
+  const panelBottomOut=rect.bottom>window.innerHeight;
+  const panelTopIn=rect.top<window.innerHeight-30;
+  if(hasHScroll&&panelBottomOut&&panelTopIn){
+    stickyBar.style.display='block';
+    stickyBar.style.left=rect.left+'px';
+    stickyBar.style.width=rect.width+'px';
+    stickyBarInner.style.width=panel.scrollWidth+'px';
+    if(!isSyncingBar){
+      stickyBar.scrollLeft=panel.scrollLeft;
+    }
+  }else{
+    stickyBar.style.display='none';
+  }
+}
+if(stickyBar){
+  stickyBar.addEventListener('scroll',()=>{
+    const panel=document.querySelector('.panel');
+    if(!panel||isSyncingPanel)return;
+    isSyncingBar=true;
+    panel.scrollLeft=stickyBar.scrollLeft;
+    requestAnimationFrame(()=>{isSyncingBar=false});
+  });
+  window.addEventListener('scroll',updateStickyHScrollbar,{passive:true});
+  window.addEventListener('resize',updateStickyHScrollbar,{passive:true});
+  const pEl=document.querySelector('.panel');
+  if(pEl){
+    pEl.addEventListener('scroll',()=>{
+      if(isSyncingBar)return;
+      isSyncingPanel=true;
+      stickyBar.scrollLeft=pEl.scrollLeft;
+      requestAnimationFrame(()=>{isSyncingPanel=false});
+    },{passive:true});
+  }
+}
+async function copyText(text){try{if(navigator.clipboard&&navigator.clipboard.writeText){await navigator.clipboard.writeText(text);return true}}catch(_){}try{const ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();const ok=document.execCommand('copy');document.body.removeChild(ta);return ok}catch(_){return false}}
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const short=v=>{v=String(v||'');return v.length>22?v.slice(0,12)+'…'+v.slice(-6):v};
 const fmtTime=v=>v?new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'';
@@ -593,6 +659,9 @@ let batchRunning=false;       // 批量任务进行中(禁用单账号/批量按
 const selectedIds=new Set();  // 已勾选账号 id(字符串),仅当前页有效:翻页/改每页条数即清空
 // 过滤条件:标签(子串)/注册GPT/登录GPT/注册Grok/登录Grok/刷新状态等,由过滤栏控件驱动。
 const filters=Object.assign({email:'',tags:'',gpt:'',gptLogin:'',grokSignup:'',grokLogin:'',status:'',protocol:'',dateFrom:'',dateTo:''},savedOutlookState.filters||{});
+const urlParams=new URLSearchParams(window.location.search);
+if(urlParams.get('email'))filters.email=urlParams.get('email');
+else if(urlParams.get('q'))filters.email=urlParams.get('q');
 function saveOutlookState(){
   try{
     localStorage.setItem(OUTLOOK_STATE_KEY,JSON.stringify({filters:filters,pageSize:pageSize}));
@@ -672,9 +741,10 @@ async function loadAccounts(){
 }
 function rowHtml(item){
   const sel=selectedIds.has(String(item.id));
+  const copyBtn=item.email?'<button type="button" class="copy-email-btn" data-copy-email="'+esc(item.email)+'" title="复制邮箱"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>':'';
   return '<tr>'+
     '<td class="col-sel"><input type="checkbox" class="row-check" data-select-id="'+item.id+'"'+(sel?' checked':'')+'></td>'+
-    '<td><a class="account-link" href="/outlook/accounts/'+item.id+'" title="点击查看邮件与详情"><div class="email">'+esc(item.email||'-')+'</div>'+(item.display_name?'<div class="sub">'+esc(item.display_name)+'</div>':'')+'</a></td>'+
+    '<td><div class="account-cell"><div class="account-row"><a class="account-link" href="/outlook/accounts/'+item.id+'" title="点击查看邮件与详情">'+esc(item.email||'-')+'</a>'+copyBtn+'</div>'+(item.display_name?'<div class="sub">'+esc(item.display_name)+'</div>':'')+'</div></td>'+
     '<td>'+(isGptYes(item)?'<span class="pill gpt-yes">是</span>':'<span class="pill gpt-no">否</span>')+'</td>'+
     '<td>'+(isGptLoginYes(item)?'<span class="pill gpt-yes">是</span>':'<span class="pill gpt-no">否</span>')+'</td>'+
     '<td>'+(isGrokRegistered(item)?'<span class="pill gpt-yes">是</span>':'<span class="pill gpt-no">否</span>')+'</td>'+
@@ -740,6 +810,7 @@ function renderPage(){
   const bad=allAccounts.filter(needsLogin).length,ok=allAccounts.length-bad;
   document.getElementById('account-count').innerHTML=total?('有效：<span class="cnt-ok">'+ok+'</span><span class="cnt-sep">·</span>失效：<span class="cnt-bad">'+bad+'</span>'):'';
   updateBatchButtons();
+  updateStickyHScrollbar();
 }
 function renderPager(total,maxPage,start,pageCount){
   const p=document.getElementById('pager');if(!p)return;
@@ -832,6 +903,7 @@ autoRefreshBtn.addEventListener('click',async()=>{
 fetch('/api/outlook/refresh-all',{cache:'no-store'}).then(r=>r.json()).then(st=>{
   if(st&&st.running){setRefreshAllLabel('刷新中 '+st.done+'/'+st.total+'…',true);refreshAllTimer=setTimeout(()=>pollRefreshAll(false),2000)}
 }).catch(()=>{});
+document.getElementById('account-rows').addEventListener('click',async event=>{const btn=event.target.closest('.copy-email-btn');if(!btn)return;event.preventDefault();event.stopPropagation();const email=btn.dataset.copyEmail||'';if(!email)return;const ok=await copyText(email);if(ok){btn.classList.add('copied');btn.setAttribute('title','已复制！');btn.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';setTimeout(()=>{btn.classList.remove('copied');btn.setAttribute('title','复制邮箱');btn.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';},1000)}});
 document.getElementById('account-rows').addEventListener('click',event=>{const button=event.target.closest('.tag-btn');if(button){event.preventDefault();editTags(button).catch(err=>alert('保存标签失败：'+err.message));}});
 // 刷新 Token:同步等静默刷新跑完(内部 90s 超时)。**无论成败都重载列表**:
 // 失败时后端已把 last_refresh_status='error'/last_refresh_error 落库了,重载后状态栏

@@ -164,6 +164,7 @@ type GeminiAccount struct {
 	RefreshError   string    `json:"refresh_error,omitempty"`
 	StatusAt       time.Time `json:"status_at,omitempty"`
 	Models         any       `json:"models,omitempty"`
+	ModelsError    string    `json:"models_error,omitempty"`
 	ModelsAt       time.Time `json:"models_at,omitempty"`
 	Available      bool      `json:"available"`
 	Enabled        bool      `json:"enabled"`
@@ -195,11 +196,12 @@ type XAIAccount struct {
 	Available      bool      `json:"available"`
 	// Degraded 标记账号是否因"降智"(连续多次响应 reasoning_tokens=0)被自动禁用,用于页面
 	// 上区分是被 429 还是被降智关掉的。手动启用/重新登录时清零。
-	Degraded  bool      `json:"degraded"`
-	Tags      string    `json:"tags"`
-	Enabled   bool      `json:"enabled"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Degraded   bool      `json:"degraded"`
+	Tags       string    `json:"tags"`
+	Enabled    bool      `json:"enabled"`
+	UsedTokens int64     `json:"used_tokens"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 type OpenAIAccount struct {
@@ -490,9 +492,9 @@ func (s *Store) migrate(ctx context.Context) error {
 			model VARCHAR(128) NOT NULL DEFAULT '',
 			request_headers JSON NULL,
 			response_headers JSON NULL,
-			request_body LONGTEXT,
-			response_body LONGTEXT,
-			sse_events JSON NULL,
+			request_body LONGBLOB,
+			response_body LONGBLOB,
+			sse_events LONGBLOB,
 			error TEXT,
 			input_tokens INT NOT NULL DEFAULT 0,
 			output_tokens INT NOT NULL DEFAULT 0,
@@ -501,6 +503,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			reasoning_tokens INT NOT NULL DEFAULT 0,
 			request_bytes INT NOT NULL DEFAULT 0,
 			response_bytes INT NOT NULL DEFAULT 0,
+			subagent_ids VARCHAR(255) NOT NULL DEFAULT '',
 			INDEX idx_traces_conversation (conversation_id, sequence_no),
 			INDEX idx_traces_account (account_id),
 			INDEX idx_traces_session (session_id),
@@ -728,6 +731,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			refresh_error TEXT NULL,
 			status_at DATETIME(6) NULL,
 			models_json LONGTEXT NOT NULL,
+			models_error TEXT NOT NULL,
 			models_at DATETIME(6) NULL,
 			available TINYINT(1) NOT NULL DEFAULT 1,
 			selected_model VARCHAR(128) NOT NULL DEFAULT '',
@@ -816,6 +820,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.ensureColumn(ctx, "traces", "account_id", "VARCHAR(128) NOT NULL DEFAULT '' AFTER session_id"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn(ctx, "traces", "subagent_ids", "VARCHAR(255) NOT NULL DEFAULT '' AFTER response_bytes"); err != nil {
+		return err
+	}
 	// 历史数据回填只需要跑一次。traces 里保存了完整请求/响应体，表可能很大；
 	// 如果每次启动都 UPDATE/扫描，会明显拖慢服务启动。
 	if done, err := s.GetSetting(ctx, "migration_account_id_backfill_v1", "0"); err != nil {
@@ -899,7 +906,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 
-	for _, col := range []string{"status_json LONGTEXT NOT NULL", "status_error TEXT NOT NULL", "refresh_error TEXT NULL", "status_at DATETIME(6) NULL", "models_json LONGTEXT NOT NULL", "models_at DATETIME(6) NULL", "available TINYINT(1) NOT NULL DEFAULT 1", "selected_model VARCHAR(128) NOT NULL DEFAULT ''", "enabled TINYINT(1) NOT NULL DEFAULT 1"} {
+	for _, col := range []string{"status_json LONGTEXT NOT NULL", "status_error TEXT NOT NULL", "refresh_error TEXT NULL", "status_at DATETIME(6) NULL", "models_json LONGTEXT NOT NULL", "models_error TEXT NOT NULL", "models_at DATETIME(6) NULL", "available TINYINT(1) NOT NULL DEFAULT 1", "selected_model VARCHAR(128) NOT NULL DEFAULT ''", "enabled TINYINT(1) NOT NULL DEFAULT 1"} {
 		parts := strings.SplitN(col, " ", 2)
 		if err := s.ensureColumn(ctx, "gemini_accounts", parts[0], parts[1]); err != nil {
 			return err
@@ -950,6 +957,11 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.backfillOpenAIFingerprints(ctx); err != nil {
 		return err
 	}
+	// 标记为封了或需要重新登录的 OpenAI 账号，自动转为禁用
+	if _, err := s.db.ExecContext(ctx, `UPDATE openai_accounts SET enabled=0
+		WHERE enabled=1 AND (tags LIKE '%封%' OR (refresh_error IS NOT NULL AND refresh_error <> '') OR status_error LIKE '%token_revoked%' OR status_error LIKE '%401%')`); err != nil {
+		return err
+	}
 	// outlook_login_tokens 存明文登录密码(手动新增/编辑账号用,供后续自动登录复用)。
 	// skill 的 upsert 列表不含 password,登录时不会覆盖它。
 	if err := s.ensureColumn(ctx, "outlook_login_tokens", "password", "VARCHAR(512) NOT NULL DEFAULT '' AFTER email"); err != nil {
@@ -995,6 +1007,12 @@ func (s *Store) migrate(ctx context.Context) error {
 			_ = s.SetSetting(ctx, "migration_catpool_slot_format_v1", "1")
 		}
 	}
+
+	// 确保 traces 大字段为 LONGBLOB，以便支持二进制 gzip 压缩存储
+	for _, col := range []string{"request_body", "response_body", "sse_events"} {
+		_, _ = s.db.ExecContext(ctx, "ALTER TABLE traces MODIFY COLUMN "+col+" LONGBLOB")
+	}
+
 	return nil
 }
 
@@ -1328,8 +1346,19 @@ func (s *Store) UpdateOpenAIAccountTokenExpiry(ctx context.Context, id int64, ex
 	return err
 }
 
+// SetOpenAIAccountEnabled 设置单个账号的启用状态。
+func (s *Store) SetOpenAIAccountEnabled(ctx context.Context, id int64, enabled bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE openai_accounts SET enabled=? WHERE id=?`, enabled, id)
+	return err
+}
+
 // SetOpenAIAccountRefreshError 记录刷新失败原因,供页面提示「需重新登录」。
+// 若失败原因非空(即变成需要重新登录),自动将账号设为禁用。
 func (s *Store) SetOpenAIAccountRefreshError(ctx context.Context, id int64, message string) error {
+	if strings.TrimSpace(message) != "" {
+		_, err := s.db.ExecContext(ctx, `UPDATE openai_accounts SET refresh_error=?, enabled=0 WHERE id=?`, message, id)
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `UPDATE openai_accounts SET refresh_error=? WHERE id=?`, message, id)
 	return err
 }
@@ -1445,12 +1474,13 @@ func (s *Store) UpsertOpenAIAccount(ctx context.Context, account OpenAIAccount) 
 	// account 重新登录)时用 IF(installation_id='',...) 只在原本为空时补,已有指纹的不覆盖,
 	// 保证同一账号跨重新登录指纹恒定。
 	res, err := s.db.ExecContext(ctx, `INSERT INTO openai_accounts
-		(name, email, account_id, plan_type, auth_json, token_expires_at, refresh_error, codex_commit, status_json, status_error, installation_id, ua_env, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, '', ?, 'null', '', ?, ?, ?, ?)
+		(name, email, account_id, plan_type, auth_json, token_expires_at, refresh_error, codex_commit, status_json, status_error, enabled, installation_id, ua_env, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, '', ?, 'null', '', 1, ?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE
 			name=IF(VALUES(name)='', name, VALUES(name)), email=VALUES(email),
 			plan_type=VALUES(plan_type), auth_json=VALUES(auth_json),
-			token_expires_at=VALUES(token_expires_at), refresh_error='',
+			token_expires_at=VALUES(token_expires_at), refresh_error='', status_error='',
+			enabled=1,
 			codex_commit=VALUES(codex_commit), updated_at=VALUES(updated_at),
 			installation_id=IF(installation_id='', VALUES(installation_id), installation_id),
 			ua_env=IF(ua_env='', VALUES(ua_env), ua_env)`,
@@ -1547,7 +1577,27 @@ func (s *Store) ListXAIAccounts(ctx context.Context) ([]XAIAccount, error) {
 		}
 		out = append(out, a)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) > 0 {
+		usageRows, uerr := s.db.QueryContext(ctx, `SELECT account_db_id, COALESCE(SUM(total_tokens), 0) FROM token_usages WHERE provider='xai' AND account_db_id > 0 GROUP BY account_db_id`)
+		if uerr == nil {
+			defer usageRows.Close()
+			usageMap := make(map[int64]int64)
+			for usageRows.Next() {
+				var aid int64
+				var sumTokens int64
+				if serr := usageRows.Scan(&aid, &sumTokens); serr == nil {
+					usageMap[aid] = sumTokens
+				}
+			}
+			for i := range out {
+				out[i].UsedTokens = usageMap[out[i].ID]
+			}
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) UpsertXAIAccount(ctx context.Context, account XAIAccount) (int64, error) {
@@ -1723,6 +1773,11 @@ func (s *Store) GetXAIAccount(ctx context.Context, id int64) (XAIAccount, error)
 		if json.Unmarshal([]byte(modelsRaw), &v) == nil {
 			a.Models = v
 		}
+	}
+	var usedTokens sql.NullInt64
+	_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(total_tokens), 0) FROM token_usages WHERE provider='xai' AND account_db_id=?`, id).Scan(&usedTokens)
+	if usedTokens.Valid {
+		a.UsedTokens = usedTokens.Int64
 	}
 	return a, nil
 }
@@ -1977,10 +2032,11 @@ func (s *Store) repairInjectedPrompts(ctx context.Context) error {
 	var repairs []repair
 	for rows.Next() {
 		var id int64
-		var body string
-		if err := rows.Scan(&id, &body); err != nil {
+		var bodyBlob []byte
+		if err := rows.Scan(&id, &bodyBlob); err != nil {
 			return err
 		}
+		body := decompressTraceBlob(bodyBlob)
 		meta := requestMetaFromHeaders(nil, []byte(body), providerCodex)
 		if meta.FirstPrompt != "" && meta.FirstPrompt != "未捕获到用户 prompt。" && !isInjectedContext(meta.FirstPrompt) {
 			repairs = append(repairs, repair{id: id, prompt: meta.FirstPrompt})
@@ -2031,10 +2087,12 @@ func (s *Store) StartTrace(ctx context.Context, in StartTraceInput) (int64, erro
 	}
 
 	reqHeaders, _ := json.Marshal(in.RequestHdrs)
+	compressedReqBody, _ := compressTraceString(in.RequestBody)
+	subagentIDs := strings.Join(extractSubagentSessionIDs(in.RequestBody), ",")
 	res, err := tx.ExecContext(ctx, `INSERT INTO traces
-		(conversation_id, session_id, account_id, turn_id, sequence_no, started_at, method, path, upstream_url, model, request_headers, request_body, request_bytes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		conversationID, in.SessionID, in.AccountID, in.TurnID, sequenceNo, now, in.Method, in.Path, in.UpstreamURL, in.Model, nullJSON(reqHeaders), in.RequestBody, in.RequestBytes)
+		(conversation_id, session_id, account_id, turn_id, sequence_no, started_at, method, path, upstream_url, model, request_headers, request_body, request_bytes, subagent_ids)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		conversationID, in.SessionID, in.AccountID, in.TurnID, sequenceNo, now, in.Method, in.Path, in.UpstreamURL, in.Model, nullJSON(reqHeaders), compressedReqBody, in.RequestBytes, subagentIDs)
 	if err != nil {
 		return 0, err
 	}
@@ -2051,7 +2109,13 @@ func (s *Store) StartTrace(ctx context.Context, in StartTraceInput) (int64, erro
 func (s *Store) FinishTrace(ctx context.Context, traceID int64, in FinishTraceInput) error {
 	now := time.Now()
 	responseHeaders, _ := json.Marshal(in.ResponseHdrs)
-	eventsJSON, _ := json.Marshal(in.SSEEvents)
+	compressedRespBody, _ := compressTraceString(in.ResponseBody)
+	var compressedEvents []byte
+	if len(in.SSEEvents) > 0 {
+		eventsJSON, _ := json.Marshal(in.SSEEvents)
+		compressedEvents, _ = compressTraceBlob(eventsJSON)
+	}
+	respSubagents := extractSubagentSessionIDs(in.ResponseBody)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -2062,13 +2126,25 @@ func (s *Store) FinishTrace(ctx context.Context, traceID int64, in FinishTraceIn
 	if err := tx.QueryRowContext(ctx, `SELECT conversation_id FROM traces WHERE id=? FOR UPDATE`, traceID).Scan(&conversationID); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE traces SET
-		completed_at=?, duration_ms=?, status=?, response_headers=?, response_body=?, response_bytes=?,
-		sse_events=?, error=?, input_tokens=?, output_tokens=?, total_tokens=?, cached_tokens=?, reasoning_tokens=?
-		WHERE id=?`,
-		now, in.DurationMS, in.Status, nullJSON(responseHeaders), in.ResponseBody, in.ResponseBytes,
-		nullJSON(eventsJSON), in.Error, in.Usage.InputTokens, in.Usage.OutputTokens, in.Usage.TotalTokens,
-		in.Usage.CachedInputTokens, in.Usage.ReasoningTokens, traceID)
+	if len(respSubagents) > 0 {
+		respSubagentStr := strings.Join(respSubagents, ",")
+		_, err = tx.ExecContext(ctx, `UPDATE traces SET
+			completed_at=?, duration_ms=?, status=?, response_headers=?, response_body=?, response_bytes=?,
+			sse_events=?, error=?, input_tokens=?, output_tokens=?, total_tokens=?, cached_tokens=?, reasoning_tokens=?,
+			subagent_ids=IF(subagent_ids='', ?, CONCAT(subagent_ids, ',', ?))
+			WHERE id=?`,
+			now, in.DurationMS, in.Status, nullJSON(responseHeaders), compressedRespBody, in.ResponseBytes,
+			compressedEvents, in.Error, in.Usage.InputTokens, in.Usage.OutputTokens, in.Usage.TotalTokens,
+			in.Usage.CachedInputTokens, in.Usage.ReasoningTokens, respSubagentStr, respSubagentStr, traceID)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE traces SET
+			completed_at=?, duration_ms=?, status=?, response_headers=?, response_body=?, response_bytes=?,
+			sse_events=?, error=?, input_tokens=?, output_tokens=?, total_tokens=?, cached_tokens=?, reasoning_tokens=?
+			WHERE id=?`,
+			now, in.DurationMS, in.Status, nullJSON(responseHeaders), compressedRespBody, in.ResponseBytes,
+			compressedEvents, in.Error, in.Usage.InputTokens, in.Usage.OutputTokens, in.Usage.TotalTokens,
+			in.Usage.CachedInputTokens, in.Usage.ReasoningTokens, traceID)
+	}
 	if err != nil {
 		return err
 	}
@@ -2234,11 +2310,8 @@ func (s *Store) SubagentLinks(ctx context.Context, conversations []ConversationS
 		placeholders = append(placeholders, "?")
 		args = append(args, c.ID)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT conversation_id,
-			COALESCE(LEFT(request_body, 12000),''),
-			COALESCE(LEFT(response_body, 12000),''),
-			COALESCE(LEFT(CAST(sse_events AS CHAR), 12000),'[]')
-		FROM traces WHERE conversation_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT conversation_id, subagent_ids
+		FROM traces WHERE conversation_id IN (`+strings.Join(placeholders, ",")+`) AND subagent_ids <> ''`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2246,16 +2319,17 @@ func (s *Store) SubagentLinks(ctx context.Context, conversations []ConversationS
 	seen := make(map[string]struct{})
 	for rows.Next() {
 		var conversationID int64
-		var requestBody, responseBody, sseEvents string
-		if err := rows.Scan(&conversationID, &requestBody, &responseBody, &sseEvents); err != nil {
+		var subagentIDs string
+		if err := rows.Scan(&conversationID, &subagentIDs); err != nil {
 			return nil, err
 		}
 		parentSession := parentSessionByID[conversationID]
 		if parentSession == "" {
 			continue
 		}
-		for _, childSession := range extractSubagentSessionIDs(requestBody, responseBody, sseEvents) {
-			if childSession == parentSession {
+		for _, childSession := range strings.Split(subagentIDs, ",") {
+			childSession = strings.TrimSpace(childSession)
+			if childSession == "" || childSession == parentSession {
 				continue
 			}
 			key := parentSession + "\x00" + childSession
@@ -2392,7 +2466,7 @@ func (s *Store) GetConversation(ctx context.Context, id int64) (ConversationSumm
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.conversation_id, t.account_id, COALESCE(a.display_name,''), t.sequence_no, t.started_at, t.completed_at, t.duration_ms,
 		t.method, t.path, t.upstream_url, t.status, t.model, COALESCE(t.request_headers, JSON_OBJECT()), COALESCE(t.response_headers, JSON_OBJECT()),
-		COALESCE(t.request_body,''), COALESCE(t.response_body,''), COALESCE(t.sse_events, JSON_ARRAY()), COALESCE(t.error,''),
+		COALESCE(t.request_body,''), COALESCE(t.response_body,''), COALESCE(t.sse_events,''), COALESCE(t.error,''),
 		t.input_tokens, t.output_tokens, t.total_tokens, t.cached_tokens, t.reasoning_tokens, t.request_bytes, t.response_bytes
 		FROM traces t LEFT JOIN account_aliases a ON a.account_id=t.account_id WHERE t.conversation_id=? ORDER BY t.sequence_no ASC`, id)
 	if err != nil {
@@ -2402,11 +2476,18 @@ func (s *Store) GetConversation(ctx context.Context, id int64) (ConversationSumm
 	var traces []TraceRecord
 	for rows.Next() {
 		var t TraceRecord
+		var reqBlob, respBlob, sseBlob []byte
 		if err := rows.Scan(&t.ID, &t.ConversationID, &t.AccountID, &t.AccountName, &t.SequenceNo, &t.StartedAt, &t.CompletedAt, &t.DurationMS,
 			&t.Method, &t.Path, &t.UpstreamURL, &t.Status, &t.Model, &t.RequestHeaders, &t.ResponseHeaders,
-			&t.RequestBody, &t.ResponseBody, &t.SSEEvents, &t.Error, &t.InputTokens, &t.OutputTokens,
+			&reqBlob, &respBlob, &sseBlob, &t.Error, &t.InputTokens, &t.OutputTokens,
 			&t.TotalTokens, &t.CachedTokens, &t.ReasoningTokens, &t.RequestBytes, &t.ResponseBytes); err != nil {
 			return c, nil, err
+		}
+		t.RequestBody = decompressTraceBlob(reqBlob)
+		t.ResponseBody = decompressTraceBlob(respBlob)
+		t.SSEEvents = decompressTraceBlob(sseBlob)
+		if t.SSEEvents == "" {
+			t.SSEEvents = "[]"
 		}
 		traces = append(traces, t)
 	}
@@ -2559,8 +2640,89 @@ func (s *Store) SetOpenAIAccountTags(ctx context.Context, id int64, tags string)
 	if len(tags) > 255 {
 		tags = tags[:255]
 	}
+	if strings.Contains(tags, "封") {
+		_, err := s.db.ExecContext(ctx, `UPDATE openai_accounts SET tags=?, enabled=0, updated_at=? WHERE id=?`, tags, time.Now(), id)
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `UPDATE openai_accounts SET tags=?, updated_at=? WHERE id=?`, tags, time.Now(), id)
 	return err
+}
+
+// AppendOpenAIAccountTags adds labels without discarding manual labels already on the account.
+func (s *Store) AppendOpenAIAccountTags(ctx context.Context, id int64, tags string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existing string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(tags, '') FROM openai_accounts WHERE id=? FOR UPDATE`, id).Scan(&existing); err != nil {
+		return err
+	}
+	merged := mergeOpenAIAccountTags(existing, tags)
+	if len(merged) > 255 {
+		return errors.New("OpenAI 账号标签过长")
+	}
+	if strings.Contains(merged, "封") {
+		if _, err := tx.ExecContext(ctx, `UPDATE openai_accounts SET tags=?, enabled=0, updated_at=? WHERE id=?`, merged, time.Now(), id); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE openai_accounts SET tags=?, updated_at=? WHERE id=?`, merged, time.Now(), id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// RemoveOpenAIAccountTag 从指定账号中移除某个标签(若存在)。
+func (s *Store) RemoveOpenAIAccountTag(ctx context.Context, id int64, tagToRemove string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existing string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(tags, '') FROM openai_accounts WHERE id=? FOR UPDATE`, id).Scan(&existing); err != nil {
+		return err
+	}
+	cleaned := removeOpenAIAccountTag(existing, tagToRemove)
+	if cleaned != existing {
+		if _, err := tx.ExecContext(ctx, `UPDATE openai_accounts SET tags=?, updated_at=updated_at WHERE id=?`, cleaned, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+
+// TagOpenAIAccountsWithRefreshFailures backfills the automatic label for existing accounts
+// whose saved refresh error already requires a new browser login.
+func (s *Store) TagOpenAIAccountsWithRefreshFailures(ctx context.Context) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM openai_accounts WHERE COALESCE(refresh_error, '') <> '' AND tags NOT LIKE '%封%'`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if err := s.AppendOpenAIAccountTags(ctx, id, openAIRefreshFailureTag); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), nil
 }
 
 func (s *Store) SetXAIAccountTags(ctx context.Context, id int64, tags string) error {
@@ -2596,19 +2758,20 @@ func (s *Store) DeleteConversation(ctx context.Context, id int64) error {
 		return err
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(request_body,''), COALESCE(response_body,''), COALESCE(sse_events, JSON_ARRAY())
-		FROM traces WHERE conversation_id=?`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT subagent_ids
+		FROM traces WHERE conversation_id=? AND subagent_ids <> ''`, id)
 	if err != nil {
 		return err
 	}
 	childSet := make(map[string]struct{})
 	for rows.Next() {
-		var requestBody, responseBody, sseEvents string
-		if err := rows.Scan(&requestBody, &responseBody, &sseEvents); err != nil {
+		var subagentIDs string
+		if err := rows.Scan(&subagentIDs); err != nil {
 			rows.Close()
 			return err
 		}
-		for _, childSession := range extractSubagentSessionIDs(requestBody, responseBody, sseEvents) {
+		for _, childSession := range strings.Split(subagentIDs, ",") {
+			childSession = strings.TrimSpace(childSession)
 			if childSession != "" && childSession != sessionID {
 				childSet[childSession] = struct{}{}
 			}
@@ -4040,10 +4203,11 @@ func (s *Store) GetOutlookIDByEmail(ctx context.Context, email string) (int64, e
 func scanGeminiAccount(rows interface{ Scan(dest ...any) error }) (GeminiAccount, error) {
 	var a GeminiAccount
 	var expiresAt, statusAt, modelsAt sql.NullTime
-	var statusRaw, modelsRaw string
-	if err := rows.Scan(&a.ID, &a.Name, &a.Email, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsAt, &a.Available, &a.SelectedModel, &a.Enabled, &a.CreatedAt, &a.UpdatedAt); err != nil {
+	var statusRaw, modelsRaw, modelsErr string
+	if err := rows.Scan(&a.ID, &a.Name, &a.Email, &a.AccountID, &a.AuthMode, &a.Scope, &a.AuthJSON, &expiresAt, &statusRaw, &a.StatusError, &a.RefreshError, &statusAt, &modelsRaw, &modelsErr, &modelsAt, &a.Available, &a.SelectedModel, &a.Enabled, &a.CreatedAt, &a.UpdatedAt); err != nil {
 		return a, err
 	}
+	a.ModelsError = strings.TrimSpace(modelsErr)
 	if expiresAt.Valid {
 		a.TokenExpiresAt = expiresAt.Time
 	}
@@ -4068,7 +4232,7 @@ func scanGeminiAccount(rows interface{ Scan(dest ...any) error }) (GeminiAccount
 	return a, nil
 }
 
-const geminiAccountSelect = `SELECT id,name,email,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,models_at,available,selected_model,enabled,created_at,updated_at FROM gemini_accounts`
+const geminiAccountSelect = `SELECT id,name,email,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,COALESCE(refresh_error,''),status_at,models_json,COALESCE(models_error,''),models_at,available,selected_model,enabled,created_at,updated_at FROM gemini_accounts`
 
 func (s *Store) ListGeminiAccounts(ctx context.Context) ([]GeminiAccount, error) {
 	rows, err := s.db.QueryContext(ctx, geminiAccountSelect+` ORDER BY created_at DESC, id DESC`)
@@ -4125,10 +4289,10 @@ func (s *Store) UpsertGeminiAccount(ctx context.Context, account GeminiAccount) 
 	}
 	now := time.Now()
 	res, err := s.db.ExecContext(ctx, `INSERT INTO gemini_accounts
-		(name,email,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,models_json,available,selected_model,enabled,created_at,updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		(name,email,account_id,auth_mode,scope,auth_json,token_expires_at,status_json,status_error,models_json,models_error,available,selected_model,enabled,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON DUPLICATE KEY UPDATE name=VALUES(name),email=VALUES(email),auth_mode=VALUES(auth_mode),scope=VALUES(scope),auth_json=VALUES(auth_json),token_expires_at=VALUES(token_expires_at),available=1,refresh_error=NULL,updated_at=VALUES(updated_at)`,
-		account.Name, account.Email, account.AccountID, fallback(account.AuthMode, "consumer"), account.Scope, account.AuthJSON, xaiNullableTime(account.TokenExpiresAt), "", "", "", true, chooseGeminiModel(""), true, now, now)
+		account.Name, account.Email, account.AccountID, fallback(account.AuthMode, "consumer"), account.Scope, account.AuthJSON, xaiNullableTime(account.TokenExpiresAt), "", "", "", "", true, chooseGeminiModel(""), true, now, now)
 	if err != nil {
 		return 0, err
 	}
@@ -4159,7 +4323,11 @@ func (s *Store) UpdateGeminiAccountStatus(ctx context.Context, id int64, statusJ
 	return err
 }
 func (s *Store) UpdateGeminiAccountModels(ctx context.Context, id int64, modelsJSON string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE gemini_accounts SET models_json=?, models_at=?, updated_at=? WHERE id=?`, modelsJSON, time.Now(), time.Now(), id)
+	_, err := s.db.ExecContext(ctx, `UPDATE gemini_accounts SET models_json=?, models_error='', models_at=?, updated_at=? WHERE id=?`, modelsJSON, time.Now(), time.Now(), id)
+	return err
+}
+func (s *Store) SetGeminiAccountModelsError(ctx context.Context, id int64, message string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE gemini_accounts SET models_error=?, updated_at=? WHERE id=?`, message, time.Now(), id)
 	return err
 }
 func (s *Store) SetGeminiAccountAvailable(ctx context.Context, id int64, available bool) error {

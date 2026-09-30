@@ -412,6 +412,7 @@ func (m *geminiLoginManager) RefreshModels(ctx context.Context, id int64) error 
 	if fresh, err := m.EnsureFreshAuth(ctx, acc); err == nil {
 		acc = fresh
 	} else {
+		_ = m.store.SetGeminiAccountModelsError(context.Background(), id, err.Error())
 		return err
 	}
 	auth, _ := parseGeminiStoredAuth(acc.AuthJSON)
@@ -419,13 +420,16 @@ func (m *geminiLoginManager) RefreshModels(ctx context.Context, id int64) error 
 	m.addHeaders(req, auth)
 	resp, err := m.httpClient().Do(req)
 	if err != nil {
+		_ = m.store.SetGeminiAccountModelsError(context.Background(), id, err.Error())
 		return err
 	}
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	decoded := decodeResponseBody(out, resp.Header.Get("Content-Encoding"))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("Gemini models HTTP %d: %s", resp.StatusCode, decoded)
+		e := fmt.Errorf("Gemini models HTTP %d: %s", resp.StatusCode, decoded)
+		_ = m.store.SetGeminiAccountModelsError(context.Background(), id, e.Error())
+		return e
 	}
 	var v any
 	if json.Unmarshal([]byte(decoded), &v) != nil {

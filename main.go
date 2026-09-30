@@ -29,6 +29,158 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+const versionSidebarMarkup = `<section class="codex-source-version" id="codex-source-version">
+  <div class="codex-ver-top">
+    <span class="codex-ver-brand">
+      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+      <span>Codex CLI</span>
+    </span>
+    <span class="codex-status-dot" id="codex-status-dot" title="版本状态"></span>
+  </div>
+  <div class="codex-ver-row">
+    <span class="codex-ver-lbl">当前源码</span>
+    <span class="codex-ver-code codex-source-current"><b id="codex-ver-current">加载中…</b></span>
+  </div>
+  <div class="codex-source-status" id="codex-ver-status">正在检查版本</div>
+</section>`
+
+const versionSidebarAssets = `<style>
+.sidebar { display: flex !important; flex-direction: column !important; height: 100vh !important; max-height: 100vh !important; box-sizing: border-box !important; padding-bottom: 10px !important; overflow: hidden !important; }
+.sidebar nav { flex: 1 1 auto !important; min-height: 0 !important; overflow-y: auto !important; overflow-x: hidden !important; padding-bottom: 4px !important; }
+.sidebar nav::-webkit-scrollbar { width: 3px; }
+.sidebar nav::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+.sidebar .nav-item { line-height: 1.55 !important; }
+.codex-source-version { flex-shrink: 0 !important; margin: auto 0 0 !important; padding: 7px 10px !important; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; box-shadow: 0 1px 2px rgba(15,23,42,.03); color: #334155; transition: all .15s ease; user-select: none; }
+.codex-source-version:hover { background: #fff; border-color: #cbd5e1; box-shadow: 0 2px 5px rgba(15,23,42,.06); }
+.codex-ver-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
+.codex-ver-brand { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; color: #1e293b; letter-spacing: .02em; }
+.codex-ver-brand svg { color: #475569; width: 12px; height: 12px; }
+.codex-status-dot { width: 6px; height: 6px; border-radius: 50%; background: #94a3b8; display: inline-block; flex-shrink: 0; }
+.codex-status-dot.ok { background: #10b981; box-shadow: 0 0 0 2px rgba(16,185,129,.2); }
+.codex-status-dot.update { background: #f59e0b; box-shadow: 0 0 0 2px rgba(245,158,11,.2); }
+.codex-status-dot.err { background: #ef4444; }
+.codex-status-dot.idle { background: #94a3b8; }
+.codex-ver-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 2px; }
+.codex-ver-lbl { font-size: 10.5px; color: #64748b; font-weight: 500; }
+.codex-ver-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; color: #0f172a; background: #fff; border: 1px solid #cbd5e1; padding: 1px 5px; border-radius: 4px; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.2; }
+.codex-ver-code b { font-weight: inherit; }
+.codex-source-status { margin-top: 2px; font-size: 10px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; line-height: 1.2; }
+.codex-source-status.ok { color: #15803d; font-weight: 600; }
+.codex-source-status.update { color: #b45309; font-weight: 600; }
+.codex-source-status.err { color: #b91c1c; }
+.codex-source-status.idle { color: #94a3b8; }
+.app.sidebar-collapsed .codex-source-version { display: none; }
+</style><script>
+(function(){
+  const box = document.getElementById('codex-source-version');
+  if (!box) return;
+  const current = document.getElementById('codex-ver-current') || box.querySelector('.codex-source-current b');
+  const status = document.getElementById('codex-ver-status') || box.querySelector('.codex-source-status');
+  const dot = document.getElementById('codex-status-dot') || box.querySelector('.codex-status-dot');
+
+  function render(info) {
+    if (!info) return;
+    if (current && info.current) current.textContent = info.current;
+    if (status) {
+      status.textContent = info.statusText || '已是最新';
+      status.className = 'codex-source-status ' + (info.statusClass || 'ok');
+      if (info.statusTitle) status.title = info.statusTitle;
+    }
+    if (dot) dot.className = 'codex-status-dot ' + (info.dotClass || 'ok');
+  }
+
+  let cacheObj = null;
+  try {
+    const raw = localStorage.getItem('codex_cli_version_cache');
+    if (raw) cacheObj = JSON.parse(raw);
+  } catch(e) {}
+
+  if (cacheObj) render(cacheObj);
+
+  const isDashboard = window.location.pathname === '/dashboard';
+  if (!isDashboard) {
+    if (!cacheObj) {
+      if (current) current.textContent = '—';
+      if (status) {
+        status.textContent = '在仪表盘自动检查';
+        status.className = 'codex-source-status idle';
+      }
+      if (dot) dot.className = 'codex-status-dot idle';
+    }
+    return;
+  }
+
+  if (status) status.textContent = '检查版本中…';
+  fetch('/api/version?check=1', { cache: 'no-store' })
+    .then(r => r.ok ? r.json() : Promise.reject())
+    .then(data => {
+      const codex = data.codex_cli || {};
+      const ver = codex.current || '未知';
+      let info = { current: ver, statusText: '已是最新源码', statusClass: 'ok', dotClass: 'ok' };
+      if (codex.error) {
+        info.statusText = '检查更新失败';
+        info.statusClass = 'err';
+        info.dotClass = 'err';
+        info.statusTitle = codex.error;
+      } else if (codex.update) {
+        info.statusText = '发现新版 ' + (codex.latest || '');
+        info.statusClass = 'update';
+        info.dotClass = 'update';
+        info.statusTitle = '请拉取 Codex 源码并重新编译';
+      }
+      render(info);
+      try {
+        localStorage.setItem('codex_cli_version_cache', JSON.stringify(info));
+      } catch(e){}
+    })
+    .catch(() => {
+      if (!cacheObj) {
+        if (current) current.textContent = '未知';
+        if (status) {
+          status.textContent = '检查更新失败';
+          status.className = 'codex-source-status err';
+        }
+        if (dot) dot.className = 'codex-status-dot err';
+      }
+    });
+})();
+</script>`
+
+type bufferedResponseWriter struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func newBufferedResponseWriter() *bufferedResponseWriter {
+	return &bufferedResponseWriter{header: make(http.Header), status: http.StatusOK}
+}
+
+func (w *bufferedResponseWriter) Header() http.Header            { return w.header }
+func (w *bufferedResponseWriter) WriteHeader(status int)         { w.status = status }
+func (w *bufferedResponseWriter) Write(data []byte) (int, error) { return w.body.Write(data) }
+
+func versionSidebarMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path == "/favicon.ico" || strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/assets/") || strings.HasPrefix(r.URL.Path, "/v1/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		buffered := newBufferedResponseWriter()
+		next.ServeHTTP(buffered, r)
+		for key, values := range buffered.header {
+			w.Header()[key] = append([]string(nil), values...)
+		}
+		body := buffered.body.String()
+		if strings.Contains(body, `<aside class="sidebar"`) {
+			body = strings.Replace(body, "</aside>", versionSidebarMarkup+"</aside>", 1)
+			body = strings.Replace(body, "</body>", versionSidebarAssets+"</body>", 1)
+		}
+		w.WriteHeader(buffered.status)
+		_, _ = io.WriteString(w, body)
+	})
+}
+
 var hopByHopHeaders = map[string]struct{}{
 	"connection":          {},
 	"keep-alive":          {},
@@ -517,7 +669,15 @@ func main() {
 	go srv.runOutlookAutoRefresh(outlookCtx)
 
 	router := chi.NewRouter()
-	router.Get("/", srv.handleIndex)
+	router.Use(versionSidebarMiddleware)
+	router.Get("/dashboard", srv.handleOverview)
+	router.Get("/", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/dashboard", http.StatusFound)
+	})
+	router.Get("/conversations", srv.handleIndex)
+	router.Get("/logs", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/conversations", http.StatusFound)
+	})
 	router.Get("/routes", srv.handleRoutes)
 	router.Get("/chains", srv.handleChains)
 	router.Get("/api-keys", srv.handleAPIKeysPage)
@@ -534,6 +694,8 @@ func main() {
 	router.Get("/assets/*", srv.handleFavicon)
 	router.Head("/assets/*", srv.handleFavicon)
 	router.Get("/api/dashboard", srv.handleAPIDashboard)
+	router.Get("/api/overview", srv.handleAPIOverview)
+	router.Get("/api/version", srv.handleAPIVersion)
 	router.Get("/api/routes", srv.handleAPIRoutesList)
 	router.Post("/api/routes", srv.handleAPIRouteCreate)
 	router.Put("/api/routes/{id}", srv.handleAPIRouteUpdate)
@@ -599,6 +761,7 @@ func main() {
 	router.Get("/api/outlook/logins/{id}", srv.handleAPIOutlookLoginStatus)
 	router.Post("/api/outlook/logins/{id}/cancel", srv.handleAPIOutlookLoginCancel)
 	router.Get("/outlook/accounts/{id}", srv.handleOutlookAccountMail)
+	router.Get("/outlook/mail", srv.handleOutlookMailRedirect)
 	router.Get("/api/outlook/accounts", srv.handleAPIOutlookAccounts)
 	router.Get("/api/outlook/valid-emails", srv.handleAPIOutlookValidEmails)
 	router.Get("/api/outlook/unregistered-emails", srv.handleAPIOutlookUnregisteredEmails)
@@ -691,7 +854,7 @@ func main() {
 		fmt.Printf("codex upstream target: %s\n", target.String())
 		fmt.Printf("claude upstream target: %s\n", claudeTarget.String())
 		fmt.Printf("log dir: %s\n", *logDir)
-		fmt.Printf("dashboard: http://%s/\n", *listenAddr)
+		fmt.Printf("dashboard: http://%s/dashboard\n", *listenAddr)
 		fmt.Printf("codex bridge library: %s\n", *bridgeLibrary)
 		fmt.Printf("scoped OPENAI/XAI/GEMINI/OUTLOOK proxy: %s\n", scopedLocalProxyURL)
 		fmt.Printf("for Codex CLI: CODEX_HOME=/path/to/codex_home NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost codex\n")

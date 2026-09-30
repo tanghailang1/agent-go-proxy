@@ -473,6 +473,13 @@ func (m *openAILoginManager) refreshAuth(ctx context.Context, account OpenAIAcco
 	}
 	if !result.Refreshed {
 		_ = m.store.SetOpenAIAccountRefreshError(ctx, account.ID, result.Message)
+		if !isOpenAIAccountBanned(account.Tags) {
+			if err := m.store.AppendOpenAIAccountTags(ctx, account.ID, openAIRefreshFailureTag); err != nil {
+				log.Printf("tag failed OpenAI refresh for account %d: %v", account.ID, err)
+			}
+		} else {
+			_ = m.store.RemoveOpenAIAccountTag(ctx, account.ID, openAIRefreshFailureTag)
+		}
 		if result.Permanent {
 			return account, fmt.Errorf("凭证已失效，需要重新登录该账号: %s", result.Message)
 		}
@@ -624,6 +631,16 @@ func (m *openAILoginManager) Refresh(id int64) error {
 	}
 	if err != nil {
 		_ = m.store.UpdateOpenAIAccountStatus(ctx, id, "", err.Error())
+		if looksRevoked(err) || account.RefreshError != "" {
+			if !isOpenAIAccountBanned(account.Tags) {
+				if tagErr := m.store.AppendOpenAIAccountTags(ctx, id, openAIRefreshFailureTag); tagErr != nil {
+					log.Printf("tag failed OpenAI status for account %d: %v", id, tagErr)
+				}
+			} else {
+				_ = m.store.RemoveOpenAIAccountTag(ctx, id, openAIRefreshFailureTag)
+			}
+			_ = m.store.SetOpenAIAccountEnabled(ctx, id, false)
+		}
 		return err
 	}
 	return m.store.UpdateOpenAIAccountStatus(ctx, id, statusJSON, "")

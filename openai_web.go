@@ -102,12 +102,20 @@ func (p *proxyServer) startRefreshAllQuota(ctx context.Context, onlyIDs []int64)
 		if len(selected) > 0 && !selected[a.ID] {
 			continue
 		}
+		if isOpenAIAccountBanned(a.Tags) {
+			continue
+		}
 		ids = append(ids, a.ID)
 		labels[a.ID] = firstNonEmpty(a.Name, a.Email, a.AccountID)
 	}
 	// Refresh 内部自带 30s 超时,这里给 60s 兜底(含按需刷凭证 + 查额度两步)。
 	total, started = startBatchRefresh(p.openaiJob, ids, openaiQuotaRefreshConcurrency, 60*time.Second,
-		func(_ context.Context, id int64) error {
+		func(ctx context.Context, id int64) error {
+			// 若账号已标记为封了，自动跳过不请求上游，直接执行下一个
+			acc, err := p.store.GetOpenAIAccount(ctx, id)
+			if err == nil && isOpenAIAccountBanned(acc.Tags) {
+				return nil
+			}
 			if err := p.openaiLogins.Refresh(id); err != nil {
 				return fmt.Errorf("%s：%w", orDefaultStr(labels[id], "?"), err)
 			}
@@ -221,12 +229,20 @@ func (p *proxyServer) handleAPIOpenAIModelsAll(w http.ResponseWriter, r *http.Re
 		if len(selected) > 0 && !selected[a.ID] {
 			continue
 		}
+		if isOpenAIAccountBanned(a.Tags) {
+			continue
+		}
 		ids = append(ids, a.ID)
 		labels[a.ID] = firstNonEmpty(a.Name, a.Email, a.AccountID)
 	}
 	// RefreshModels 内部会按需刷凭证再打 Bridge modelsList,给 60s 上限。
 	total, started := startBatchRefresh(p.openaiModelsJob, ids, openaiQuotaRefreshConcurrency, 60*time.Second,
 		func(ctx context.Context, id int64) error {
+			// 若账号已标记为封了，自动跳过不请求上游，直接执行下一个
+			acc, err := p.store.GetOpenAIAccount(ctx, id)
+			if err == nil && isOpenAIAccountBanned(acc.Tags) {
+				return nil
+			}
 			if err := p.openaiLogins.RefreshModels(ctx, id); err != nil {
 				return fmt.Errorf("%s：%w", orDefaultStr(labels[id], "?"), err)
 			}
@@ -272,14 +288,21 @@ func (p *proxyServer) handleAPIOpenAIAccountTags(w http.ResponseWriter, r *http.
 		return
 	}
 	var payload struct {
-		Tags string `json:"tags"`
+		Tags   string `json:"tags"`
+		Append bool   `json:"append"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	if err := p.store.SetOpenAIAccountTags(r.Context(), id, payload.Tags); err != nil {
-		writeJSON(w, nil, err)
+	var saveErr error
+	if payload.Append {
+		saveErr = p.store.AppendOpenAIAccountTags(r.Context(), id, payload.Tags)
+	} else {
+		saveErr = p.store.SetOpenAIAccountTags(r.Context(), id, payload.Tags)
+	}
+	if saveErr != nil {
+		writeJSON(w, nil, saveErr)
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true}, nil)
@@ -418,11 +441,50 @@ const openAIHTML = `
     .nav-text{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .nav-prio{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;font-size:10px;line-height:1;margin-left:auto;border-radius:999px;background:#eef1f6;color:#6b7280;font-weight:700}
     .nav-item.active .nav-prio{background:#dbe8ff;color:var(--blue)}
-    .page{flex:1;min-width:0;padding:22px 28px 56px}.top{display:flex;align-items:center;flex-wrap:wrap;gap:16px}.top h1{font-size:18px;font-weight:600;margin:0;flex:1}button,input{height:42px;border:1px solid var(--line);border-radius:7px;background:#fff;padding:0 14px;font:inherit;color:var(--text)}button{cursor:pointer;transition:transform .06s ease,box-shadow .12s ease,background .12s ease}button:active:not(:disabled){transform:translateY(1px) scale(.985);box-shadow:inset 0 2px 7px rgba(20,30,50,.16)}button:disabled{opacity:.6;cursor:not-allowed}button.busy::before{content:'';display:inline-block;width:11px;height:11px;margin-right:7px;vertical-align:-1px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.btn-primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}.btn-primary:hover{background:#265fd0}.panel{margin-top:18px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 3px rgba(20,30,50,.05);overflow-x:auto}
+    .page{flex:1;min-width:0;padding:22px 26px 56px}
+    .top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:nowrap;min-width:0;position:relative}
+    .top-left{display:inline-flex;align-items:center;gap:10px;flex-shrink:0}
+    .top-actions{display:inline-flex;align-items:center;gap:8px;margin-left:auto;flex-shrink:0}
+    .top h1{font-size:17px;font-weight:700;margin:0;white-space:nowrap;display:inline-flex;align-items:center;gap:8px;flex-shrink:0}
+    .top button,.top .btn-primary{height:34px;padding:0 10px;font-size:13px;border-radius:6px;white-space:nowrap;flex-shrink:0}
+    .top .master-toggle{display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:600;color:var(--muted);white-space:nowrap;flex-shrink:0}
+    .top .switch{min-width:44px;height:26px;padding:0 8px;font-size:12px;font-weight:700;border-radius:13px;flex-shrink:0}
+    .top .global-model{display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:600;color:var(--muted);white-space:nowrap;flex-shrink:0}
+    .top .global-model select{height:34px;font-size:13px;max-width:115px;padding:0 6px;border-radius:6px;color:var(--text)}
+    .total-quota-wrap{position:relative;display:inline-flex;align-items:center;cursor:pointer;flex-shrink:0}
+    .total-quota-wrap .mini-quota{min-width:130px;user-select:none}
+    .total-quota-wrap .mini-progress{margin:4px 0 0;max-width:130px;height:6px}
+    .total-quota-wrap .mini-line{font-size:12px}
+    .total-quota-popover{position:absolute;top:calc(100% + 10px);left:0;z-index:1000;width:290px;background:#fff;border:1px solid var(--line);border-radius:9px;padding:12px 14px;box-shadow:0 10px 25px -3px rgba(15,23,42,0.12),0 4px 6px -2px rgba(15,23,42,0.05);opacity:0;visibility:hidden;transform:translateY(-4px);transition:opacity .16s ease,transform .16s ease,visibility .16s ease;pointer-events:none;white-space:normal;text-align:left}
+    .total-quota-popover::before{content:'';position:absolute;top:-12px;left:0;right:0;height:12px;background:transparent}
+    .total-quota-wrap:hover .total-quota-popover,.total-quota-wrap.active .total-quota-popover{opacity:1;visibility:visible;transform:translateY(0);pointer-events:auto}
+    .pop-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;padding-bottom:6px;border-bottom:1px solid #edf2f7}
+    .pop-title{font-size:13px;font-weight:700;color:var(--text)}
+    .pop-badge{font-size:11px;font-weight:600;color:var(--blue);background:#eff6ff;border:1px solid #bfdbfe;padding:1px 6px;border-radius:4px}
+    .pop-stats-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:10px}
+    .pop-stat-item{display:flex;flex-direction:column;background:#f8fafc;padding:6px 8px;border-radius:6px}
+    .pop-stat-label{font-size:11px;color:var(--muted)}
+    .pop-stat-val{font-size:14px;font-weight:700;color:var(--text);margin-top:2px}
+    .pop-stat-val.good{color:var(--green)}
+    .pop-stat-val.warn{color:var(--red)}
+    .pop-dist{border-top:1px solid #edf2f7;padding-top:8px;display:flex;flex-direction:column;gap:5px;font-size:11px;color:#526074}
+    .pop-dist-item{display:flex;align-items:center;justify-content:space-between}
+    .pop-dist-tag{display:inline-flex;align-items:center;gap:5px}
+    .pop-dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+    .pop-dot.idle{background:var(--green)}
+    .pop-dot.normal{background:var(--blue)}
+    .pop-dot.warn{background:var(--red)}
+    button,input{height:42px;border:1px solid var(--line);border-radius:7px;background:#fff;padding:0 14px;font:inherit;color:var(--text)}button{cursor:pointer;transition:transform .06s ease,box-shadow .12s ease,background .12s ease}button:active:not(:disabled){transform:translateY(1px) scale(.985);box-shadow:inset 0 2px 7px rgba(20,30,50,.16)}button:disabled{opacity:.6;cursor:not-allowed}button.busy::before{content:'';display:inline-block;width:11px;height:11px;margin-right:7px;vertical-align:-1px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin .7s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.btn-primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}.btn-primary:hover{background:#265fd0}.panel{margin-top:18px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 3px rgba(20,30,50,.05);overflow-x:auto}
     tbody tr:hover{background:#fafcff}
     .email-link{color:var(--blue);text-decoration:none;font-weight:600}
     .email-link:hover{text-decoration:underline;color:#1e52b7}
-    .login-box{display:none;padding:18px 22px;border-bottom:1px solid var(--line);background:#f8fbff}.login-box.show{display:block}.login-title{font-weight:600}.login-url{display:block;margin-top:8px;color:var(--blue);word-break:break-all}.small{font-size:12px;color:var(--muted)}table{width:100%;min-width:1260px;border-collapse:collapse}th,td{padding:16px 18px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle;white-space:nowrap}tbody tr:last-child td{border-bottom:0}th{font-size:12px;color:#606a7a;font-weight:600;background:#fbfcfe}.pill{display:inline-block;border-radius:6px;padding:3px 9px;font-size:13px;font-weight:600}.plan{color:var(--purple);background:#f4f1ff;border:1px solid #ddd4ff}.account-id{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#526074;line-height:1.7}.delete-btn{height:32px;color:var(--red);border-color:#f0b3b3;background:#fff6f6}.refresh-btn{height:32px;margin-right:6px}.usage{font-size:12px;line-height:1.5;color:#526074}.usage-link{display:block;color:inherit;text-decoration:none;cursor:pointer;border-radius:7px;padding:4px 6px;margin:-4px -6px;transition:background .15s}.usage-link:hover{background:#edf3fc}.tag-btn{height:auto;max-width:92px;padding:3px 9px;border-radius:6px;border:1px solid #d8e0eb;background:#f7f9fc;color:#526074;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:none;font-size:13px;font-weight:600}.tag-btn:hover{background:#eef2fa;border-color:#c7d3e4;color:#334155}.empty{padding:28px;color:var(--muted);text-align:center}.notice{margin-top:12px;color:var(--muted)}
+    .account-row{display:inline-flex;align-items:center;gap:6px}
+    .copy-email-btn,.mail-link-btn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;min-width:20px;padding:0;margin:0;border-radius:4px;border:1px solid var(--line);background:#fff;color:var(--muted);cursor:pointer;text-decoration:none;box-sizing:border-box;transition:all .15s ease}
+    .copy-email-btn:hover,.mail-link-btn:hover{color:var(--blue);border-color:#93c5fd;background:#eff6ff}
+    .copy-email-btn:active,.mail-link-btn:active{transform:scale(.92)}
+    .copy-email-btn.copied{color:var(--green);border-color:#86efac;background:#f0fdf4}
+    .copy-email-btn svg,.mail-link-btn svg{width:12px;height:12px;display:block}
+    .login-box{display:none;padding:18px 22px;border-bottom:1px solid var(--line);background:#f8fbff}.login-box.show{display:block}.login-title{font-weight:600}.login-url{display:block;margin-top:8px;color:var(--blue);word-break:break-all}.small{font-size:12px;color:var(--muted)}table{width:100%;min-width:1260px;border-collapse:collapse}th,td{padding:16px 18px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle;white-space:nowrap}tbody tr:last-child td{border-bottom:0}th{font-size:12px;color:#606a7a;font-weight:600;background:#fbfcfe}.pill{display:inline-block;border-radius:6px;padding:3px 9px;font-size:13px;font-weight:600}.plan{color:var(--purple);background:#f4f1ff;border:1px solid #ddd4ff}.account-id{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#526074;line-height:1.7}.delete-btn{height:32px;color:var(--red);border-color:#f0b3b3;background:#fff6f6}.refresh-btn{height:32px;margin-right:6px}.usage{font-size:12px;line-height:1.5;color:#526074}.usage-link{display:block;color:inherit;text-decoration:none;cursor:pointer;border-radius:7px;padding:4px 6px;margin:-4px -6px;transition:background .15s}.usage-link:hover{background:#edf3fc}.tag-btn{display:inline-flex;align-items:center;justify-content:center;height:24px;min-width:38px;max-width:120px;padding:0 8px;border-radius:5px;border:1px solid #d8e0eb;background:#f7f9fc;color:#526074;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:none;cursor:pointer;transition:all .15s ease}.tag-btn:hover{background:#eef2fa;border-color:#c7d3e4;color:#334155}.tag-btn.tag-banned{background:#fff1f1;border-color:#fecaca;color:#dc2626}.tag-btn.tag-banned:hover{background:#fee2e2;border-color:#f87171}.empty{padding:28px;color:var(--muted);text-align:center}.notice{margin-top:12px;color:var(--muted)}
     /* 操作列:4 个按钮排成 2×2 等宽网格,比一字排开窄得多,也不会参差换行 */
     td.actions{white-space:nowrap;width:140px;min-width:140px}
     .act-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;width:128px}
@@ -440,8 +502,8 @@ const openAIHTML = `
     .cfg-stack>.cfg-select{font-size:13px;height:32px}
     .cfg-select:hover{border-color:#b8c7dc}
     .token-ok{color:#137a4d}.token-warn{color:#b06d12;font-weight:600}.token-bad{color:var(--red);font-weight:600}
-    .count-badge{margin-left:10px;font-size:13px;font-weight:600;color:var(--muted);background:#eef1f6;border-radius:999px;padding:3px 11px;vertical-align:2px}
-    .count-badge .cnt-ok{color:var(--green)}.count-badge .cnt-bad{color:var(--red)}.count-badge .cnt-sep{color:#c2c8d4;margin:0 7px}
+    .count-badge{margin-left:0;font-size:12.5px;font-weight:600;color:var(--muted);background:#eef1f6;border-radius:999px;padding:3px 9px;vertical-align:baseline;display:inline-flex;align-items:center}
+    .count-badge .cnt-ok{color:var(--green)}.count-badge .cnt-bad{color:var(--red)}.count-badge .cnt-sep{color:#c2c8d4;margin:0 6px}
     .master-toggle{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--muted)}
     .switch.mixed{background:#fff6e8;border-color:#f0cf9a;color:#a56b12}
     /* 启用开关,与路由/链式代理页同款 */
@@ -475,6 +537,12 @@ const openAIHTML = `
     .scroll-btn:hover{background:var(--blue);border-color:var(--blue);color:#fff;box-shadow:0 4px 16px rgba(47,111,237,0.35);transform:translateY(-2px)}
     .scroll-btn:active{transform:translateY(0)}
     .scroll-btn svg{width:16px;height:16px;display:block}
+    .sticky-hscrollbar{position:fixed;bottom:0;height:12px;overflow-x:auto;overflow-y:hidden;z-index:95;background:rgba(248,250,252,.92);backdrop-filter:blur(4px);border-top:1px solid var(--line);box-shadow:0 -2px 10px rgba(15,23,42,.07);display:none}
+    .sticky-hscrollbar::-webkit-scrollbar,.panel::-webkit-scrollbar{height:10px}
+    .sticky-hscrollbar::-webkit-scrollbar-track,.panel::-webkit-scrollbar-track{background:#f1f5f9}
+    .sticky-hscrollbar::-webkit-scrollbar-thumb,.panel::-webkit-scrollbar-thumb{background:#94a3b8;border-radius:5px;border:2px solid #f1f5f9}
+    .sticky-hscrollbar::-webkit-scrollbar-thumb:hover,.panel::-webkit-scrollbar-thumb:hover{background:#64748b}
+    .sticky-hscrollbar-inner{height:1px}
   </style>
 </head>
 <body>
@@ -482,7 +550,7 @@ const openAIHTML = `
   <aside class="sidebar">
     <div class="brand-row"><div class="brand"><span class="brand-logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5Z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg></span><span class="brand-text">AGENT<span class="brand-sub">-GO-</span>PROXY</span></div><button class="sidebar-toggle" id="sidebar-toggle" type="button" title="收起/展开侧栏">‹</button></div>
     <nav>
-      <a class="nav-item" href="/"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="5" x="14" y="3" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="9" x="14" y="12" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="5" x="3" y="16" rx="1" fill="#2563eb" fill-opacity="0.16"/></svg></span><span class="nav-text">Dashboard</span></a>
+      <a class="nav-item" href="/dashboard"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15l3.5-3.5"/><circle cx="12" cy="15" r="2" fill="#4f46e5"/><path d="M20.2 15a8.2 8.2 0 1 0-16.4 0" fill="#4f46e5" fill-opacity="0.16"/><path d="M4 19h16"/></svg></span><span class="nav-text">仪表盘</span></a>
       <a class="nav-item" href="/api-keys"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5" fill="#f59e0b" fill-opacity="0.16"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3"/></svg></span><span class="nav-text">API Key</span></a>
       <a class="nav-item" href="/chains"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#0891b2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/></svg></span><span class="nav-text">链式代理</span></a>
       <a class="nav-item" href="/routes"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#7c3aed" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3" fill="#7c3aed" fill-opacity="0.16"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3" fill="#7c3aed" fill-opacity="0.16"/></svg></span><span class="nav-text">路由</span></a>
@@ -492,11 +560,12 @@ const openAIHTML = `
       <a class="nav-item" href="/outlook"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#0078d4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg></span><span class="nav-text">OUTLOOK</span></a>
       <a class="nav-item" href="/herosms"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#e056fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/><path d="M9 7h6"/><path d="M9 11h6"/></svg></span><span class="nav-text">HeroSMS</span></a>
 <a class="nav-item" href="/catpool"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h7l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a3 3 0 0 1 3-3Z" fill="#dbeafe" stroke="#2563eb" stroke-width="1.8"/><path d="M15 3v4h4" stroke="#2563eb" stroke-width="1.8"/><rect x="8" y="11" width="8" height="6" rx="1" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/><path d="M10 13h4M10 15h4" stroke="#0d9488" stroke-width="1.3"/></svg></span><span class="nav-text">CatPool</span></a>
+      <a class="nav-item" href="/conversations"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" fill="#2563eb" fill-opacity="0.16"/><path d="M8 9h8"/><path d="M8 13h5"/></svg></span><span class="nav-text">对话日志</span></a>
     </nav>
   </aside>
   <main class="page">
-    <div class="top"><h1>OPENAI · GPT 账号<span class="count-badge" id="account-count"></span></h1><span class="master-toggle" title="每 5 分钟自动刷新一次全部账号额度；关掉后只在请求返回 429 时才补刷">定时刷额度<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><span class="master-toggle">全部启用<button class="switch" id="toggle-all" type="button" disabled>-</button></span><button class="btn-primary" id="login-btn" type="button">+ 登录 GPT 账号</button><button id="refresh-all-btn" type="button" title="逐个刷新所有账号的额度(后台异步执行)">刷新全部额度</button><button id="models-all-btn" type="button" title="逐个拉取所有账号的可用模型目录(后台异步执行)">拉取全部模型</button><span class="global-model" title="把下面所有账号(不分启用与否)的模型统一切换成所选模型;账号目录里没有该模型的会自动跳过"><label for="global-model">全局模型</label><select id="global-model"><option value="">切换…</option></select></span><button id="batch-tag-btn" type="button" title="给下方勾选的 GPT 账号统一打标签" disabled>批量标签</button><button class="batch-delete-btn" id="batch-delete-btn" type="button" title="删除下方勾选的 GPT 账号" disabled>批量删除</button></div>
-    <div class="notice">登录由 Codex Bridge 发起。鉴权信息直接保存到 MySQL，页面和列表 API 不返回 token。右上角「刷新全部额度」「拉取全部模型」等于对每个账号各点一次「额度」「模型」，后台异步执行、互不影响，页面可继续操作。</div>
+    <div class="top"><div class="top-left"><h1>OPENAI · GPT 账号<span class="count-badge" id="account-count"></span></h1><div class="total-quota-wrap" id="total-quota-wrap"></div></div><div class="top-actions"><button class="btn-primary" id="login-btn" type="button">+ 登录 GPT 账号</button><span class="master-toggle" title="每 5 分钟自动刷新一次全部账号额度；关掉后只在请求返回 429 时才补刷">定时刷额度<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><span class="master-toggle">全部启用<button class="switch" id="toggle-all" type="button" disabled>-</button></span><button id="refresh-all-btn" type="button" title="逐个刷新未封禁账号的额度(后台异步执行，已标记为封了的自动跳过)">刷新全部额度</button><button id="models-all-btn" type="button" title="逐个拉取所有未封禁账号的可用模型目录(后台异步执行，已标记为封了的自动跳过)">拉取全部模型</button><span class="global-model" title="把下面所有账号(不分启用与否)的模型统一切换成所选模型;账号目录里没有该模型的会自动跳过"><label for="global-model">全局模型</label><select id="global-model"><option value="">切换…</option></select></span><button id="batch-tag-btn" type="button" title="给下方勾选的 GPT 账号统一打标签" disabled>批量标签</button><button class="batch-delete-btn" id="batch-delete-btn" type="button" title="删除下方勾选的 GPT 账号" disabled>批量删除</button></div></div>
+    <div class="notice">登录由 Codex Bridge 发起。鉴权信息直接保存到 MySQL，页面和列表 API 不返回 token。右上角「刷新全部额度」「拉取全部模型」等于对每个未封禁账号各点一次「额度」「模型」（已标记为「封」的账号自动跳过），后台异步执行、互不影响，页面可继续操作。</div>
     <section class="panel">
       <div class="login-box" id="login-box">
         <div class="login-title" id="login-title">等待浏览器登录</div>
@@ -507,11 +576,12 @@ const openAIHTML = `
         <div class="fi"><label for="filter-email">名称/邮箱</label><input id="filter-email" type="text" placeholder="包含关键字" autocomplete="off"></div>
         <div class="fi"><label for="filter-tags">标签</label><input id="filter-tags" type="text" placeholder="包含关键字" autocomplete="off"></div>
         <div class="fi"><label for="filter-status">状态</label><select id="filter-status"><option value="">全部</option><option value="ok">有效</option><option value="bad">失效</option></select></div>
+        <div class="fi"><label for="filter-enabled">启用</label><select id="filter-enabled"><option value="">全部</option><option value="on">启用</option><option value="off">禁用</option></select></div>
         <div class="fi"><label for="filter-date-from">创建时间</label><input id="filter-date-from" type="date" title="起始日期(含)"><span class="filter-dash">~</span><input id="filter-date-to" type="date" title="结束日期(含)"></div>
         <button class="filter-clear" id="filter-clear" type="button">清空</button>
       </div>
       <table>
-        <thead><tr><th class="col-sel"><input type="checkbox" id="select-all-page" title="全选/取消本页"></th><th>名称</th><th>邮箱</th><th id="th-quota" style="cursor:pointer;user-select:none;white-space:nowrap" title="点击切换按额度排序">额度使用 <span id="sort-quota-arrow" style="font-size:11px;color:var(--blue);margin-left:4px"></span></th><th>Token 过期</th><th>模型配置</th><th>启用</th><th>操作</th><th>套餐</th><th>标签</th><th>ChatGPT Account ID</th><th>创建时间</th></tr></thead>
+        <thead><tr><th class="col-sel"><input type="checkbox" id="select-all-page" title="全选/取消本页"></th><th>名称</th><th>邮箱</th><th id="th-quota" style="cursor:pointer;user-select:none;white-space:nowrap" title="点击切换按额度排序">额度使用 <span id="sort-quota-arrow" style="font-size:11px;color:var(--blue);margin-left:4px"></span></th><th>Token 过期</th><th>模型配置</th><th>启用</th><th>操作</th><th>标签</th><th>套餐</th><th>ChatGPT Account ID</th><th>创建时间</th></tr></thead>
         <tbody id="account-rows"></tbody>
       </table>
       <div class="pager" id="pager"></div>
@@ -526,14 +596,64 @@ const openAIHTML = `
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
     </button>
   </div>
+  <div class="sticky-hscrollbar" id="sticky-hscrollbar">
+    <div class="sticky-hscrollbar-inner" id="sticky-hscrollbar-inner"></div>
+  </div>
 </div>
 <script>
 document.getElementById('scroll-to-top').addEventListener('click',()=>window.scrollTo({top:0,behavior:'smooth'}));
 document.getElementById('scroll-to-bottom').addEventListener('click',()=>window.scrollTo({top:Math.max(document.body.scrollHeight,document.documentElement.scrollHeight),behavior:'smooth'}));
 const appEl=document.querySelector('.app');
 if(localStorage.getItem('sidebarCollapsed')==='1')appEl.classList.add('sidebar-collapsed');
-document.getElementById('sidebar-toggle').addEventListener('click',()=>{appEl.classList.toggle('sidebar-collapsed');localStorage.setItem('sidebarCollapsed',appEl.classList.contains('sidebar-collapsed')?'1':'0')});
+document.getElementById('sidebar-toggle').addEventListener('click',()=>{
+  appEl.classList.toggle('sidebar-collapsed');
+  localStorage.setItem('sidebarCollapsed',appEl.classList.contains('sidebar-collapsed')?'1':'0');
+  setTimeout(updateStickyHScrollbar,180);
+});
+const stickyBar=document.getElementById('sticky-hscrollbar');
+const stickyBarInner=document.getElementById('sticky-hscrollbar-inner');
+let isSyncingBar=false,isSyncingPanel=false;
+function updateStickyHScrollbar(){
+  const panel=document.querySelector('.panel');
+  if(!stickyBar||!stickyBarInner||!panel)return;
+  const rect=panel.getBoundingClientRect();
+  const hasHScroll=panel.scrollWidth>panel.clientWidth+1;
+  const panelBottomOut=rect.bottom>window.innerHeight;
+  const panelTopIn=rect.top<window.innerHeight-30;
+  if(hasHScroll&&panelBottomOut&&panelTopIn){
+    stickyBar.style.display='block';
+    stickyBar.style.left=rect.left+'px';
+    stickyBar.style.width=rect.width+'px';
+    stickyBarInner.style.width=panel.scrollWidth+'px';
+    if(!isSyncingBar){
+      stickyBar.scrollLeft=panel.scrollLeft;
+    }
+  }else{
+    stickyBar.style.display='none';
+  }
+}
+if(stickyBar){
+  stickyBar.addEventListener('scroll',()=>{
+    const panel=document.querySelector('.panel');
+    if(!panel||isSyncingPanel)return;
+    isSyncingBar=true;
+    panel.scrollLeft=stickyBar.scrollLeft;
+    requestAnimationFrame(()=>{isSyncingBar=false});
+  });
+  window.addEventListener('scroll',updateStickyHScrollbar,{passive:true});
+  window.addEventListener('resize',updateStickyHScrollbar,{passive:true});
+  const pEl=document.querySelector('.panel');
+  if(pEl){
+    pEl.addEventListener('scroll',()=>{
+      if(isSyncingBar)return;
+      isSyncingPanel=true;
+      stickyBar.scrollLeft=pEl.scrollLeft;
+      requestAnimationFrame(()=>{isSyncingPanel=false});
+    },{passive:true});
+  }
+}
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function copyText(text){try{if(navigator.clipboard&&navigator.clipboard.writeText){await navigator.clipboard.writeText(text);return true}}catch(_){}try{const ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();const ok=document.execCommand('copy');document.body.removeChild(ta);return ok}catch(_){return false}}
 const short=v=>{v=String(v||'');return v.length>22?v.slice(0,12)+'…'+v.slice(-6):v};
 const fmtTime=v=>v?new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'';
 const OPENAI_STATE_KEY='openai_state_v1';
@@ -546,7 +666,12 @@ let pageSize=parseInt(savedOpenAIState.pageSize,10)||50; // 每页条数
 let quotaSortOrder='';         // 额度排序: ''(默认不排序) | 'desc' | 'asc'
 let batchRunning=false;        // 批量删除/全局切换进行中,禁用相关按钮避免并发
 const selectedIds=new Set();   // 已勾选账号 id(字符串),仅当前页有效:翻页/改每页条数即清空
-const filters=Object.assign({email:'',tags:'',status:'',dateFrom:'',dateTo:''},savedOpenAIState.filters||{});
+const filters=Object.assign({email:'',tags:'',status:'',enabled:'',dateFrom:'',dateTo:''},savedOpenAIState.filters||{});
+const urlParams=new URLSearchParams(location.search);
+if(urlParams.has('status'))filters.status=urlParams.get('status')||'';
+if(urlParams.has('enabled'))filters.enabled=urlParams.get('enabled')||'';
+if(urlParams.has('tags'))filters.tags=urlParams.get('tags')||'';
+if(urlParams.has('email'))filters.email=urlParams.get('email')||'';
 function saveOpenAIState(){
   try{
     localStorage.setItem(OPENAI_STATE_KEY,JSON.stringify({filters:filters,pageSize:pageSize}));
@@ -566,6 +691,7 @@ function initOpenAIFilterInputs(){
   setV('filter-email',filters.email);
   setV('filter-tags',filters.tags);
   setV('filter-status',filters.status);
+  setV('filter-enabled',filters.enabled);
   setV('filter-date-from',filters.dateFrom);
   setV('filter-date-to',filters.dateTo);
 }
@@ -580,6 +706,8 @@ function applyFilters(list){
     if(tag&&!String(a.tags||'').toLowerCase().includes(tag))return false;
     if(filters.status==='ok'&&isInvalid(a))return false;
     if(filters.status==='bad'&&!isInvalid(a))return false;
+    if(filters.enabled==='on'&&a.enabled===false)return false;
+    if(filters.enabled==='off'&&a.enabled!==false)return false;
     if(filters.dateFrom||filters.dateTo){
       const d=ymd(a.created_at);if(!d)return false;
       if(filters.dateFrom&&d<filters.dateFrom)return false;
@@ -601,15 +729,17 @@ function updateBatchButtons(){
 function rowHtml(item){
   const sel=selectedIds.has(String(item.id));
   const statsUrl='/stats/tokens?dim=account&id='+item.id+'&name='+encodeURIComponent(item.name||item.email||item.account_id||'');
+  const copyBtn=item.email?'<button type="button" class="copy-email-btn" data-copy-email="'+esc(item.email)+'" title="复制邮箱"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>':'';
+  const mailBtn=item.email?'<a class="mail-link-btn" href="/outlook/mail?email='+encodeURIComponent(item.email)+'" target="_blank" rel="noopener" title="在新标签页查看收件箱"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg></a>':'';
   return '<tr'+(item.enabled===false?' class="off"':'')+'>'+
     '<td class="col-sel"><input type="checkbox" class="row-check" data-select-id="'+item.id+'"'+(sel?' checked':'')+'></td>'+
     '<td>'+esc(item.name||'-')+'</td>'+
-    '<td><a class="email-link" href="/openai/accounts/'+item.id+'" title="点击查看账号详情">'+esc(item.email||'-')+'</a></td>'+
+    '<td><div class="account-row"><a class="email-link" href="/openai/accounts/'+item.id+'" title="点击查看账号详情">'+esc(item.email||'-')+'</a>'+copyBtn+mailBtn+'</div></td>'+
     '<td class="usage"><a class="usage-link" href="'+statsUrl+'" title="点击查看 Token 消耗详情">'+usageText(item)+'</a></td><td>'+tokenText(item)+'</td>'+settingsCells(item)+
     enabledCell(item)+
     '<td class="actions"><div class="act-grid"><a class="detail-btn" href="/openai/accounts/'+item.id+'">详情</a><button class="refresh-btn" data-refresh-id="'+item.id+'" type="button" title="刷新额度与 Token">额度</button><button class="models-btn" data-models-id="'+item.id+'" type="button" title="重新拉取可用模型">模型</button><button class="delete-btn" data-id="'+item.id+'" type="button">删除</button></div></td>'+
-    '<td><span class="pill plan">'+esc(item.plan_type||'unknown')+'</span></td>'+
     tagCell(item)+
+    '<td><span class="pill plan">'+esc(item.plan_type||'unknown')+'</span></td>'+
     '<td><span class="account-id" title="'+esc(item.account_id)+'">'+esc(short(item.account_id))+'</span></td>'+
     '<td class="small">'+esc(fmtTime(item.created_at))+'</td>'+
     '</tr>';
@@ -652,9 +782,70 @@ function renderPage(){
   // 有效/失效计数基于全量数据集,不随过滤变化
   const bad=allAccounts.filter(isInvalid).length,ok=allAccounts.length-bad;
   document.getElementById('account-count').innerHTML=allAccounts.length?('有效：<span class="cnt-ok">'+ok+'</span><span class="cnt-sep">·</span>失效：<span class="cnt-bad">'+bad+'</span>'):'';
+  renderTopTotalQuota();
   syncMasterToggle(allAccounts);
   populateGlobalModel();
   updateBatchButtons();
+  updateStickyHScrollbar();
+}
+// renderTopTotalQuota: 在顶栏展示所有有效账号的总额度使用情况(图二样式: [ 月 ] 已用 X% · 剩余 Y% + 进度条 + 即时悬停详情浮窗)
+function renderTopTotalQuota(){
+  const el=document.getElementById('total-quota-wrap');
+  if(!el)return;
+  if(!allAccounts.length){el.innerHTML='';return}
+  const valids=allAccounts.filter(a=>!isInvalid(a));
+  if(!valids.length){
+    el.innerHTML='<div class="mini-quota"><div class="mini-line"><span class="mini-label">月</span><span class="small" style="color:var(--muted)">无有效账号</span></div><div class="mini-progress"><span style="width:0%"></span></div></div><div class="total-quota-popover"><div class="pop-header"><span class="pop-title">有效账号总额度详情</span><span class="pop-badge">实时统计</span></div><div style="font-size:12px;color:var(--muted)">当前没有状态有效的 GPT 账号。</div></div>';
+    return;
+  }
+  let sumUsed=0,count=0,label='月';
+  let idleCount=0,normalUsedCount=0,highUsedCount=0,fullCount=0;
+  for(const a of valids){
+    if(a.status_error)continue;
+    const status=a.status||{};const usage=status.usage||status;const rate=usage.rate_limit||usage.rate_limits||status.rate_limit||status.rate_limits||{};
+    const primary=rate.primary_window||rate.primaryWindow;
+    const secondary=rate.secondary_window||rate.secondaryWindow;
+    const win=(primary&&primary.used_percent!==undefined&&primary.used_percent!==null)?primary:((secondary&&secondary.used_percent!==undefined&&secondary.used_percent!==null)?secondary:null);
+    if(win){
+      const u=Number(win.used_percent??0);
+      sumUsed+=u;
+      count++;
+      if(win.limit_window_seconds)label=windowLabel(win);
+      if(u>=100)fullCount++;
+      else if(u>80)highUsedCount++;
+      else if(u>20)normalUsedCount++;
+      else idleCount++;
+    }
+  }
+  if(count===0){
+    el.innerHTML='<div class="mini-quota"><div class="mini-line"><span class="mini-label">'+esc(label)+'</span><span class="small" style="color:var(--muted)">额度未查询</span></div><div class="mini-progress"><span style="width:0%"></span></div></div><div class="total-quota-popover"><div class="pop-header"><span class="pop-title">有效账号总额度详情</span><span class="pop-badge">实时统计</span></div><div style="font-size:12px;color:var(--muted);line-height:1.6">当前共有 <strong>'+valids.length+'</strong> 个有效账号，尚未拉取到额度数据。<br>请点击右上角「刷新全部额度」进行查询。</div></div>';
+    return;
+  }
+  const avgUsed=sumUsed/count;
+  const usedRound=Math.round(avgUsed*10)/10;
+  const restRound=Math.max(0,Math.round((100-avgUsed)*10)/10);
+  const barWidth=Math.min(100,Math.max(0,avgUsed));
+  const unfetched=valids.length-count;
+  el.innerHTML=
+    '<div class="mini-quota">'+
+      '<div class="mini-line"><span class="mini-label">'+esc(label)+'</span><span>已用 '+usedRound+'% · 剩余 '+restRound+'%</span></div>'+
+      '<div class="mini-progress"><span style="width:'+barWidth+'%"></span></div>'+
+    '</div>'+
+    '<div class="total-quota-popover">'+
+      '<div class="pop-header"><span class="pop-title">有效账号总额度详情</span><span class="pop-badge">实时统计</span></div>'+
+      '<div class="pop-stats-grid">'+
+        '<div class="pop-stat-item"><span class="pop-stat-label">有效账号总数</span><span class="pop-stat-val">'+valids.length+' 个</span></div>'+
+        '<div class="pop-stat-item"><span class="pop-stat-label">已查询额度</span><span class="pop-stat-val">'+count+' 个</span></div>'+
+        '<div class="pop-stat-item"><span class="pop-stat-label">平均已用</span><span class="pop-stat-val '+(usedRound>80?'warn':'')+'">'+usedRound+'%</span></div>'+
+        '<div class="pop-stat-item"><span class="pop-stat-label">平均剩余</span><span class="pop-stat-val good">'+restRound+'%</span></div>'+
+      '</div>'+
+      '<div class="pop-dist">'+
+        '<div class="pop-dist-item"><span class="pop-dist-tag"><span class="pop-dot idle"></span>充足闲置 (已用≤20%)</span><strong>'+idleCount+' 个</strong></div>'+
+        '<div class="pop-dist-item"><span class="pop-dist-tag"><span class="pop-dot normal"></span>适度使用 (21%~80%)</span><strong>'+normalUsedCount+' 个</strong></div>'+
+        '<div class="pop-dist-item"><span class="pop-dist-tag"><span class="pop-dot warn"></span>额度紧张/耗尽 (>80%)</span><strong>'+(highUsedCount+fullCount)+' 个</strong></div>'+
+        (unfetched?'<div class="pop-dist-item" style="color:var(--muted)"><span class="pop-dist-tag"><span class="pop-dot" style="background:#cbd5e1"></span>尚未拉取额度</span><strong>'+unfetched+' 个</strong></div>':'')+
+      '</div>'+
+    '</div>';
 }
 function renderPager(total,maxPage,start,pageCount){
   const p=document.getElementById('pager');if(!p)return;
@@ -691,7 +882,10 @@ function populateGlobalModel(){
 // syncMasterToggle 让顶部总开关跟随当前列表:全开显示「是」、全关显示「否」、
 // 混合显示「部分」。点击时全开就全关,否则一律全开——三态里只有这一种映射不会有歧义。
 function tagCell(item){
-  return '<td><button class="tag-btn" title="'+esc(item.tags||'')+'" data-tag-id="'+item.id+'" data-tags="'+esc(item.tags||'')+'">'+esc(item.tags?short(item.tags,10):'+')+'</button></td>';
+  const t=(item.tags||'').trim();
+  const isBanned=t.includes('封');
+  const cls='tag-btn'+(isBanned?' tag-banned':'');
+  return '<td><button class="'+cls+'" title="'+esc(t)+'" data-tag-id="'+item.id+'" data-tags="'+esc(t)+'">'+esc(t||'+')+'</button></td>';
 }
 async function editTags(button){
   const id=button.dataset.tagId||'';if(!id)return;
@@ -882,7 +1076,7 @@ function setupBatchButton(opts){
       if(!rsp.ok&&rsp.status!==409)throw new Error(await rsp.text());
       if(rsp.ok){
         const r=await rsp.json();
-        if(!r.total){setLabel(opts.label,false);alert('暂无 GPT 账号可操作。');return}
+        if(!r.total){setLabel(opts.label,false);alert('暂无有效 GPT 账号可操作（已自动跳过标记为封禁的账号）。');return}
       }
     }catch(err){setLabel(opts.label,false);alert('发起失败：'+err.message);return}
     poll(true);
@@ -894,6 +1088,25 @@ function setupBatchButton(opts){
 }
 setupBatchButton({btnId:'refresh-all-btn',startURL:'/api/openai/accounts/refresh-all',statusURL:'/api/openai/refresh-all',label:'刷新全部额度',busyLabel:'刷新中',doneLabel:'刷新完成',getIDs:selectedInOrder});
 setupBatchButton({btnId:'models-all-btn',startURL:'/api/openai/accounts/models-all',statusURL:'/api/openai/models-all',label:'拉取全部模型',busyLabel:'拉取中',doneLabel:'拉取完成',getIDs:selectedInOrder});
+document.getElementById('account-rows').addEventListener('click',async event=>{
+  const btn=event.target.closest('.copy-email-btn');
+  if(!btn)return;
+  event.preventDefault();
+  event.stopPropagation();
+  const email=btn.dataset.copyEmail||'';
+  if(!email)return;
+  const ok=await copyText(email);
+  if(ok){
+    btn.classList.add('copied');
+    btn.setAttribute('title','已复制！');
+    btn.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+    setTimeout(()=>{
+      btn.classList.remove('copied');
+      btn.setAttribute('title','复制邮箱');
+      btn.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+    },1000);
+  }
+});
 document.getElementById('account-rows').addEventListener('click',async event=>{
   const button=event.target.closest('.delete-btn');
   if(!button||!confirm('确认删除这个 GPT 账号吗？\n\n默认只删除该 GPT 账号的数据库鉴权信息，OUTLOOK 里的同邮箱邮箱记录会保留。'))return;
@@ -1018,6 +1231,7 @@ function onFilterChange(){
   filters.email=document.getElementById('filter-email').value;
   filters.tags=document.getElementById('filter-tags').value;
   filters.status=document.getElementById('filter-status').value;
+  filters.enabled=document.getElementById('filter-enabled').value;
   filters.dateFrom=document.getElementById('filter-date-from').value;
   filters.dateTo=document.getElementById('filter-date-to').value;
   currentPage=1;saveOpenAIState();renderPage();
@@ -1025,12 +1239,13 @@ function onFilterChange(){
 document.getElementById('filter-email').addEventListener('input',onFilterChange);
 document.getElementById('filter-tags').addEventListener('input',onFilterChange);
 document.getElementById('filter-status').addEventListener('change',onFilterChange);
+document.getElementById('filter-enabled').addEventListener('change',onFilterChange);
 document.getElementById('filter-date-from').addEventListener('change',onFilterChange);
 document.getElementById('filter-date-to').addEventListener('change',onFilterChange);
 document.getElementById('filter-clear').addEventListener('click',()=>{
-  filters.email='';filters.tags='';filters.status='';filters.dateFrom='';filters.dateTo='';
+  filters.email='';filters.tags='';filters.status='';filters.enabled='';filters.dateFrom='';filters.dateTo='';
   quotaSortOrder='';
-  ['filter-email','filter-tags','filter-status','filter-date-from','filter-date-to'].forEach(id=>{document.getElementById(id).value=''});
+  ['filter-email','filter-tags','filter-status','filter-enabled','filter-date-from','filter-date-to'].forEach(id=>{document.getElementById(id).value=''});
   currentPage=1;saveOpenAIState();renderPage();
 });
 const thQuota=document.getElementById('th-quota');
@@ -1066,13 +1281,16 @@ document.getElementById('batch-delete-btn').addEventListener('click',async()=>{
   if(fails.length)msg+='\n失败 '+fails.length+' 个：\n'+fails.join('\n');
   if(msg)alert(msg.trim());
 });
-// ===== 批量标签:给勾选账号统一打标签(覆盖原标签;留空=清空标签) =====
+// ===== 批量标签:给勾选账号设置标签（覆盖已有标签） =====
 document.getElementById('batch-tag-btn').addEventListener('click',async()=>{
   if(batchRunning)return;
   const ids=selectedInOrder();if(!ids.length)return;
-  const next=prompt('给勾选的 '+ids.length+' 个账号统一设置标签（留空 = 清空标签，覆盖原有标签）：');
+  const next=prompt('给勾选的 '+ids.length+' 个账号设置标签（将覆盖已有标签）：');
   if(next===null)return;
   const tags=next.trim();
+  if(!tags){
+    if(!confirm('确定要清空勾选的 '+ids.length+' 个账号的标签吗？'))return;
+  }
   const tag=document.getElementById('batch-tag-btn');
   batchRunning=true;updateBatchButtons();tag.textContent='保存中…';tag.disabled=true;
   const fails=[];
@@ -1107,6 +1325,14 @@ document.getElementById('global-model').addEventListener('change',async event=>{
   if(fails.length)alert('部分切换失败（'+fails.length+'）：\n'+fails.join('\n'));
   else alert('已把 '+targets.length+' 个账号的模型切换为「'+label+'」'+(skipped?'，跳过 '+skipped+' 个无此模型的账号。':'。'));
 });
+const quotaWrap=document.getElementById('total-quota-wrap');
+if(quotaWrap){
+  quotaWrap.addEventListener('click',e=>{
+    e.stopPropagation();
+    quotaWrap.classList.toggle('active');
+  });
+  document.addEventListener('click',()=>quotaWrap.classList.remove('active'));
+}
 loadAccounts().catch(err=>alert('加载账号失败：'+err.message));
 </script>
 </body>
@@ -1149,7 +1375,7 @@ const openAIAccountHTML = `
   </style>
 </head>
 <body><div class="app"><aside class="sidebar"><div class="brand-row"><div class="brand"><span class="brand-logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5Z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg></span><span class="brand-text">AGENT<span class="brand-sub">-GO-</span>PROXY</span></div><button class="sidebar-toggle" id="sidebar-toggle" type="button" title="收起/展开侧栏">‹</button></div><nav>
-  <a class="nav-item" href="/"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="5" x="14" y="3" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="9" x="14" y="12" rx="1" fill="#2563eb" fill-opacity="0.16"/><rect width="7" height="5" x="3" y="16" rx="1" fill="#2563eb" fill-opacity="0.16"/></svg></span><span class="nav-text">Dashboard</span></a>
+  <a class="nav-item" href="/dashboard"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15l3.5-3.5"/><circle cx="12" cy="15" r="2" fill="#4f46e5"/><path d="M20.2 15a8.2 8.2 0 1 0-16.4 0" fill="#4f46e5" fill-opacity="0.16"/><path d="M4 19h16"/></svg></span><span class="nav-text">仪表盘</span></a>
   <a class="nav-item" href="/api-keys"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5" fill="#f59e0b" fill-opacity="0.16"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3"/></svg></span><span class="nav-text">API Key</span></a>
   <a class="nav-item" href="/chains"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#0891b2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/></svg></span><span class="nav-text">链式代理</span></a>
   <a class="nav-item" href="/routes"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#7c3aed" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3" fill="#7c3aed" fill-opacity="0.16"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3" fill="#7c3aed" fill-opacity="0.16"/></svg></span><span class="nav-text">路由</span></a>
@@ -1159,6 +1385,7 @@ const openAIAccountHTML = `
   <a class="nav-item" href="/outlook"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#0078d4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg></span><span class="nav-text">OUTLOOK</span></a>
   <a class="nav-item" href="/herosms"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#e056fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/><path d="M9 7h6"/><path d="M9 11h6"/></svg></span><span class="nav-text">HeroSMS</span></a>
 <a class="nav-item" href="/catpool"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h7l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a3 3 0 0 1 3-3Z" fill="#dbeafe" stroke="#2563eb" stroke-width="1.8"/><path d="M15 3v4h4" stroke="#2563eb" stroke-width="1.8"/><rect x="8" y="11" width="8" height="6" rx="1" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/><path d="M10 13h4M10 15h4" stroke="#0d9488" stroke-width="1.3"/></svg></span><span class="nav-text">CatPool</span></a>
+  <a class="nav-item" href="/conversations"><span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" fill="#2563eb" fill-opacity="0.16"/><path d="M8 9h8"/><path d="M8 13h5"/></svg></span><span class="nav-text">对话日志</span></a>
 </nav></aside><main class="page"><div class="top"><a class="back" href="/openai">← 返回账号列表</a><h1>GPT 账号额度详情</h1></div><div id="content"></div></main></div>
 <script>
 const account={{toJSON .}};
