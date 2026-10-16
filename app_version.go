@@ -12,8 +12,8 @@ import (
 const (
 	versionRepository     = "tanghailang1/agent-go-proxy"
 	codexRepository       = "openai/codex"
-	codexCLISourceVersion = "0.159.2"
-	codexSourceRevision   = "ff6aec96948b70d94983af2641a6b67c94faeff5"
+	codexCLISourceVersion = "0.163.0"
+	codexSourceRevision   = "83086188ae0614bd882818ff1aa23f3194962012"
 	codexReleaseTagPrefix = "rust-v"
 )
 
