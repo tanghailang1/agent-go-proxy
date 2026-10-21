@@ -214,6 +214,9 @@ func dialOutlookPlain(ctx context.Context, target string) (net.Conn, error) {
 
 // dialViaLocalProxy 对本地 HTTP 代理发 CONNECT,建立到 target 的裸隧道。
 func dialViaLocalProxy(ctx context.Context, target string) (net.Conn, error) {
+	if isDirectProxy(scopedLocalProxyURL) {
+		return nil, errors.New("proxy disabled (direct mode)")
+	}
 	pu, err := url.Parse(scopedLocalProxyURL)
 	if err != nil {
 		return nil, err

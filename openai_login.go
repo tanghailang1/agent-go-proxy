@@ -221,13 +221,16 @@ func (m *openAILoginManager) start(displayName string, openBrowser bool) (openAI
 	if openBrowser {
 		// OPENAI 页「+ 登录 GPT 账号」由本进程启动一个独立 Chrome,并指定 7899 代理。
 		// OUTLOOK 页「登录 Codex」只需要这里返回 auth_url,它自己会启动自动化 Chrome,不能重复开。
-		browser, browserErr := launchChromeWith(started.AuthURL, "agent-go-proxy-openai-login-browser-", []string{
+		flags := []string{
 			"--no-first-run",
 			"--no-default-browser-check",
 			"--disable-background-networking",
 			"--window-size=1120,860",
-			"--proxy-server=" + scopedLocalProxyURL,
-		})
+		}
+		if !isDirectProxy(scopedLocalProxyURL) {
+			flags = append(flags, "--proxy-server="+scopedLocalProxyURL)
+		}
+		browser, browserErr := launchChromeWith(started.AuthURL, "agent-go-proxy-openai-login-browser-", flags)
 		if browserErr != nil {
 			m.bridge.sessionFree(session)
 			_ = os.RemoveAll(home)

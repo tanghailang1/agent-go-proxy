@@ -2,6 +2,9 @@
 
 A local reverse proxy for Codex CLI ChatGPT/OpenAI-compatible HTTP traffic, with JSONL logs and a MySQL-backed viewer.
 
+> 📖 **新机器/新环境首次拉取指南**:
+> 若需要在新电脑或新环境运行本项目，请先查看 **[开机配置必读.md](开机配置必读.md)** 与 **[.env.example](.env.example)**。
+
 ## Run
 
 ```sh

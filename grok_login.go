@@ -241,14 +241,19 @@ func defaultGrokBridgeBin() string {
 	if env := strings.TrimSpace(os.Getenv("GROK_BRIDGE_LIB")); env != "" {
 		candidates = append(candidates, env)
 	}
+	extension := ".dylib"
+	if runtime.GOOS == "linux" {
+		extension = ".so"
+	}
+	libName := "libgrok_bridge" + extension
 	if _, file, _, ok := runtime.Caller(0); ok {
 		dir := filepath.Dir(file)
 		candidates = append(candidates,
-			filepath.Join(dir, "libgrok_bridge.dylib"),
-			filepath.Join(dir, "..", "codex-bridge", "upstream", "grok", "target", "release", "libgrok_bridge.dylib"),
+			filepath.Join(dir, libName),
+			filepath.Join(dir, "..", "codex-bridge", "upstream", "grok", "target", "release", libName),
 		)
 	}
-	candidates = append(candidates, "libgrok_bridge.dylib")
+	candidates = append(candidates, libName)
 	for _, path := range candidates {
 		if st, err := os.Stat(path); err == nil && !st.IsDir() {
 			return path

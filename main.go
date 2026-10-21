@@ -529,11 +529,9 @@ func main() {
 	dsn := flag.String("mysql-dsn", envOrDefault("MYSQL_DSN", "root:123456@tcp(127.0.0.1:3306)/agent_go_proxy?parseTime=true&charset=utf8mb4&loc=Asia%2FShanghai"), "MySQL DSN")
 	bridgeLibrary := flag.String("codex-bridge-lib", defaultBridgeLoginBin(), "path to libcodex_bridge dynamic library")
 	grokBridgeLibrary := flag.String("grok-bridge-lib", defaultGrokBridgeBin(), "path to libgrok_bridge dynamic library")
-	proxyURLFlag := flag.String("proxy", defaultScopedProxyURL(), "scoped outbound proxy URL for Gemini/OpenAI/Outlook")
+	proxyURLFlag := flag.String("proxy", defaultScopedProxyURL(), "scoped outbound proxy URL for Gemini/OpenAI/Outlook ('direct' or 'none' for direct connection)")
 	flag.Parse()
-	if *proxyURLFlag != "" {
-		scopedLocalProxyURL = *proxyURLFlag
-	}
+	scopedLocalProxyURL = *proxyURLFlag
 
 	target, err := url.Parse(*targetValue)
 	if err != nil || target.Scheme == "" || target.Host == "" {
@@ -856,7 +854,11 @@ func main() {
 		fmt.Printf("log dir: %s\n", *logDir)
 		fmt.Printf("dashboard: http://%s/dashboard\n", *listenAddr)
 		fmt.Printf("codex bridge library: %s\n", *bridgeLibrary)
-		fmt.Printf("scoped OPENAI/XAI/GEMINI/OUTLOOK proxy: %s\n", scopedLocalProxyURL)
+		if isDirectProxy(scopedLocalProxyURL) {
+			fmt.Printf("scoped OPENAI/XAI/GEMINI/OUTLOOK proxy: direct (no proxy)\n")
+		} else {
+			fmt.Printf("scoped OPENAI/XAI/GEMINI/OUTLOOK proxy: %s\n", scopedLocalProxyURL)
+		}
 		fmt.Printf("for Codex CLI: CODEX_HOME=/path/to/codex_home NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost codex\n")
 		errCh <- httpServer.ListenAndServe()
 	}()
@@ -3192,7 +3194,25 @@ func envOrDefault(key, fallback string) string {
 	return fallback
 }
 
+func isDirectProxy(proxyURLValue string) bool {
+	p := strings.ToLower(strings.TrimSpace(proxyURLValue))
+	return p == "" || p == "direct" || p == "none" || p == "off" || p == "false" || p == "no"
+}
+
 func localProxyTransport(proxyURLValue string) (*http.Transport, error) {
+	if isDirectProxy(proxyURLValue) {
+		return &http.Transport{
+			DialContext: (&net.Dialer{
+				Timeout:   30 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          100,
+			IdleConnTimeout:       15 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+		}, nil
+	}
 	u, err := url.Parse(strings.TrimSpace(proxyURLValue))
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, fmt.Errorf("invalid proxy URL %q", proxyURLValue)
@@ -3220,7 +3240,11 @@ func setProcessProxyEnv(proxyURLValue string) func() {
 			old[key] = v
 			present[key] = true
 		}
-		_ = os.Setenv(key, proxyURLValue)
+		if isDirectProxy(proxyURLValue) {
+			_ = os.Unsetenv(key)
+		} else {
+			_ = os.Setenv(key, proxyURLValue)
+		}
 	}
 	return func() {
 		for _, key := range keys {

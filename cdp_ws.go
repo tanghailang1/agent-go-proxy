@@ -254,8 +254,8 @@ func launchGPTChrome(ctx context.Context, startURL string) (*gptChrome, error) {
 		return nil, err
 	}
 	// 与 skill 的启动参数一致(不加 AutomationControlled 之类会弹横幅/被检测的标志)。
-	cmd := exec.Command(binary,
-		"--user-data-dir="+profile,
+	args := []string{
+		"--user-data-dir=" + profile,
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-sync",
@@ -268,11 +268,16 @@ func launchGPTChrome(ctx context.Context, startURL string) (*gptChrome, error) {
 		"--password-store=basic",
 		"--use-mock-keychain",
 		"--remote-allow-origins=*",
-		"--proxy-server="+scopedLocalProxyURL,
+	}
+	if !isDirectProxy(scopedLocalProxyURL) {
+		args = append(args, "--proxy-server="+scopedLocalProxyURL)
+	}
+	args = append(args,
 		fmt.Sprintf("--remote-debugging-port=%d", port),
 		"--new-window",
 		startURL,
 	)
+	cmd := exec.Command(binary, args...)
 	cmd.Env = withoutProxyEnv(os.Environ())
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(profile)

@@ -107,16 +107,19 @@ func chromeExecutable() string {
 // webSocketDebuggerUrl 去直连按压(见 pressCaptchaOOPIF)——管道模式拿不到 OOPIF 的 ws,
 // 而 CDP 合成鼠标只有直连 OOPIF 那条 ws 才进得去(顶层派发要窗口聚焦、不稳)。
 func launchChrome(startURL string) (*chromeSession, error) {
-	return launchChromePortWith(startURL, "agent-go-proxy-outlook-login-", []string{
+	flags := []string{
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-background-networking",
 		"--disable-save-password-bubble",
 		"--disable-features=PasswordManagerOnboarding,PasswordLeakDetection,AutofillEnableAccountWalletStorage,AutofillServerCommunication",
 		"--remote-allow-origins=*", // 端口模式必须,否则 ws 握手被拒
-		"--proxy-server=" + scopedLocalProxyURL, // 与 GPT/OPENAI 登录一致,Outlook 登录浏览器也走固定本地代理 7899
 		"--window-size=1120,860",
-	})
+	}
+	if !isDirectProxy(scopedLocalProxyURL) {
+		flags = append(flags, "--proxy-server="+scopedLocalProxyURL)
+	}
+	return launchChromePortWith(startURL, "agent-go-proxy-outlook-login-", flags)
 }
 
 // launchChromePortWith 端口模式启动:--remote-debugging-port + 浏览器级 WS 直连,

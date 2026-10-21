@@ -23,7 +23,7 @@ const last = args.last || deriveName(email).last;
 const password = args.password || genPassword();
 const timeoutMs = Number(args['timeout-ms'] || 180000);
 const headless = String(args.headless || 'false') === 'true';
-const proxyServer = args['proxy-server'] || process.env.GROK_SIGNUP_PROXY || 'http://127.0.0.1:7899';
+const proxyServer = args['proxy-server'] || process.env.GROK_SIGNUP_PROXY || '';
 const logDir = args['log-dir'] || '';
 const fileLogs = !!logDir;
 if (fileLogs) fs.mkdirSync(logDir, {recursive: true});
@@ -217,9 +217,9 @@ function portFree(p){ return new Promise(res=>{ const s=require('net').createSer
 function launchChrome(){
   fs.mkdirSync(profileDir, {recursive:true});
   writeChromeAutomationPrefs(profileDir);
-  const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  const chrome = process.env.CHROME_PATH || (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome');
   const argv = [`--user-data-dir=${profileDir}`, `--remote-debugging-port=${port}`, '--no-first-run', '--no-default-browser-check', '--disable-save-password-bubble', '--disable-features=Translate,PasswordManagerOnboarding,PasswordLeakDetection,AutofillEnableAccountWalletStorage,AutofillServerCommunication'];
-  if (proxyServer) argv.push(`--proxy-server=${proxyServer}`);
+  if (proxyServer && proxyServer !== 'direct' && proxyServer !== 'none') argv.push(`--proxy-server=${proxyServer}`);
   if (headless) argv.push('--headless=new');
   argv.push('--new-window', 'https://grok.com/');
   const child = cp.spawn(chrome, argv, {detached:true, stdio:['ignore', fileLogs ? fs.openSync(path.join(logDir,'chrome.out'),'a') : 'ignore', fileLogs ? fs.openSync(path.join(logDir,'chrome.err'),'a') : 'ignore']});

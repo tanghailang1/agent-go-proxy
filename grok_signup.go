@@ -157,11 +157,10 @@ func defaultGrokSignupScript() string {
 	if val := strings.TrimSpace(os.Getenv("GROK_SIGNUP_SCRIPT")); val != "" {
 		return val
 	}
-	// 优先使用当前工程目录或二进制同目录下的 grok_signup.js，找不到时再尝试原历史路径
+	// 优先使用当前工程目录或二进制同目录下的 grok_signup.js
 	candidates := []string{
 		"grok_signup.js",
 		filepath.Join(filepath.Dir(os.Args[0]), "grok_signup.js"),
-		"/Users/chenxy/codex_home/test/skills/grok-signup-automation/scripts/grok_signup.js",
 	}
 	for _, candidate := range candidates {
 		if abs, err := filepath.Abs(candidate); err == nil {
@@ -183,7 +182,11 @@ func (m *grokSignupManager) run(ctx context.Context, id, email string) {
 		m.set(id, "failed", "", "未找到 Grok 注册脚本: "+abs, "", "")
 		return
 	}
-	cmd := exec.CommandContext(ctx, "node", abs, "--email", email, "--headless", "false", "--timeout-ms", "180000", "--proxy-server", scopedLocalProxyURL)
+	proxyArg := scopedLocalProxyURL
+	if isDirectProxy(proxyArg) {
+		proxyArg = "direct"
+	}
+	cmd := exec.CommandContext(ctx, "node", abs, "--email", email, "--headless", "false", "--timeout-ms", "180000", "--proxy-server", proxyArg)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
