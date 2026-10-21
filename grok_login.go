@@ -20,6 +20,11 @@ import (
 	"unsafe"
 )
 
+const (
+	grokClientVersion = "1.0.52"
+	grokClientMode    = "cli"
+)
+
 type grokLoginStatus struct {
 	ID           string    `json:"id"`
 	State        string    `json:"state"`
@@ -296,8 +301,8 @@ func (m *grokLoginManager) addGrokHeaders(req *http.Request, auth grokStoredAuth
 	if auth.Auth.Email != "" {
 		req.Header.Set("x-email", auth.Auth.Email)
 	}
-	req.Header.Set("x-grok-client-version", "1.0.8")
-	req.Header.Set("x-grok-client-mode", "cli")
+	req.Header.Set("x-grok-client-version", grokClientVersion)
+	req.Header.Set("x-grok-client-mode", grokClientMode)
 }
 
 func (m *grokLoginManager) RefreshStatus(ctx context.Context, id int64) error {
@@ -459,8 +464,33 @@ func (m *grokLoginManager) ForceRefreshAccount(ctx context.Context, id int64) (X
 	return m.refreshAuth(ctx, account)
 }
 
+func normalizeGrokHome(raw []byte) []byte {
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return raw
+	}
+	gh, _ := payload["grok_home"].(string)
+	needsNew := gh == ""
+	if !needsNew {
+		if err := os.MkdirAll(gh, 0700); err != nil {
+			needsNew = true
+		}
+	}
+	if needsNew {
+		dir, err := os.MkdirTemp("", "agent-go-proxy-xai-home-")
+		if err == nil {
+			payload["grok_home"] = dir
+			if updated, err := json.Marshal(payload); err == nil {
+				return updated
+			}
+		}
+	}
+	return raw
+}
+
 func (m *grokLoginManager) refreshAuth(ctx context.Context, account XAIAccount) (XAIAccount, error) {
-	raw, err := m.bridge.tokenRefresh([]byte(account.AuthJSON))
+	authPayload := normalizeGrokHome([]byte(account.AuthJSON))
+	raw, err := m.bridge.tokenRefresh(authPayload)
 	if err != nil {
 		return account, fmt.Errorf("调用 Grok Bridge 刷新凭证失败: %w", err)
 	}

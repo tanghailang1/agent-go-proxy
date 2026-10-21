@@ -129,7 +129,7 @@ func TestFilterGrokResponseInputStripsNullContentInReasoning(t *testing.T) {
 			"encrypted_content": null
 		}
 	]`)
-	out, ok := filterGrokResponseInput(raw)
+	out, _, ok := filterGrokResponseInput(raw)
 	if !ok {
 		t.Fatal("expected filterGrokResponseInput to modify input")
 	}
@@ -160,6 +160,47 @@ func TestFilterGrokResponseInputStripsNullContentInReasoning(t *testing.T) {
 	}
 	if _, hasEncrypted := messageItem["encrypted_content"]; hasEncrypted {
 		t.Fatalf("expected encrypted_content to be stripped from message, got: %v", messageItem["encrypted_content"])
+	}
+}
+
+func TestPrepareGrokProxyBodyExtractsAdditionalTools(t *testing.T) {
+	body := []byte(`{
+		"model":"gpt-5.6-terra",
+		"input":[
+			{"type":"additional_tools","tools":[
+				{
+					"type":"namespace",
+					"name":"functions",
+					"tools":[
+						{"type":"custom","name":"exec","description":"Run JavaScript code"}
+					]
+				}
+			]},
+			{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}
+		]
+	}`)
+	out, model, state := prepareGrokProxyBody("responses", body, "gpt-5.6-terra", XAIAccount{})
+	if model != "grok-4.6" {
+		t.Fatalf("model = %q, want grok-4.6", model)
+	}
+	if !state.CustomToolNames["exec"] {
+		t.Fatalf("exec tool was not registered: %#v", state.CustomToolNames)
+	}
+	var got struct {
+		Input []map[string]any `json:"input"`
+		Tools []struct {
+			Type string `json:"type"`
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Input) != 1 || got.Input[0]["type"] != "message" {
+		t.Fatalf("additional_tools was not stripped from input: %s", out)
+	}
+	if len(got.Tools) != 1 || got.Tools[0].Name != "exec" || got.Tools[0].Type != "function" {
+		t.Fatalf("exec tool was not extracted to tools: %s", out)
 	}
 }
 

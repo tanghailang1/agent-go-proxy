@@ -2402,8 +2402,18 @@ func prepareGrokProxyBody(reqProtocol string, body []byte, requestedModel string
 				obj["include"] = filtered
 			}
 		}
-		if filtered, ok := filterGrokResponseInput(obj["input"]); ok {
+		if filtered, extraTools, ok := filterGrokResponseInput(obj["input"]); ok {
 			obj["input"] = filtered
+			if len(extraTools) > 0 {
+				var currentTools []map[string]json.RawMessage
+				if len(obj["tools"]) > 0 {
+					_ = json.Unmarshal(obj["tools"], &currentTools)
+				}
+				currentTools = append(currentTools, extraTools...)
+				if b, err := json.Marshal(currentTools); err == nil {
+					obj["tools"] = b
+				}
+			}
 		}
 		// tools:把 Codex 的 custom(FREEFORM)工具降级成 function,并记录工具名供响应侧还原。
 		if filtered, names, ok := filterGrokResponseTools(obj["tools"]); ok {
@@ -2449,13 +2459,14 @@ func filterGrokResponseInclude(raw json.RawMessage) (json.RawMessage, bool) {
 	return out, true
 }
 
-func filterGrokResponseInput(raw json.RawMessage) (json.RawMessage, bool) {
+func filterGrokResponseInput(raw json.RawMessage) (json.RawMessage, []map[string]json.RawMessage, bool) {
+	var extraTools []map[string]json.RawMessage
 	if len(raw) == 0 {
-		return raw, false
+		return raw, extraTools, false
 	}
 	var items []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &items); err != nil {
-		return raw, false
+		return raw, extraTools, false
 	}
 	filtered := make([]map[string]json.RawMessage, 0, len(items))
 	changed := false
@@ -2463,6 +2474,31 @@ func filterGrokResponseInput(raw json.RawMessage) (json.RawMessage, bool) {
 		var typ string
 		_ = json.Unmarshal(item["type"], &typ)
 		switch typ {
+		case "additional_tools":
+			// 新版 Codex CLI 把 tools 放在 input[] 中作为 additional_tools 条目。
+			// Grok 不认该 item type（报 422: unknown item type "additional_tools"），
+			// 必须从 input 中移除，并将里面的 tools 提取到顶层 tools。
+			changed = true
+			if rawTools, ok := item["tools"]; ok {
+				var toolsList []map[string]json.RawMessage
+				if err := json.Unmarshal(rawTools, &toolsList); err == nil {
+					for _, t := range toolsList {
+						var tTyp string
+						_ = json.Unmarshal(t["type"], &tTyp)
+						if tTyp == "namespace" {
+							if rawSub, ok := t["tools"]; ok {
+								var subTools []map[string]json.RawMessage
+								if err := json.Unmarshal(rawSub, &subTools); err == nil {
+									extraTools = append(extraTools, subTools...)
+								}
+							}
+						} else {
+							extraTools = append(extraTools, t)
+						}
+					}
+				}
+			}
+			continue
 		case "reasoning":
 			// 1. 剥掉 encrypted_content:Grok 会把它当自己的 compaction blob 解码,
 			// 第二轮请求直接 400 "Could not decode the compaction blob"。
@@ -2531,13 +2567,13 @@ func filterGrokResponseInput(raw json.RawMessage) (json.RawMessage, bool) {
 		filtered = append(filtered, item)
 	}
 	if !changed {
-		return raw, false
+		return raw, extraTools, false
 	}
 	out, err := json.Marshal(filtered)
 	if err != nil {
-		return raw, false
+		return raw, extraTools, false
 	}
-	return out, true
+	return out, extraTools, true
 }
 
 // reasoningItemEmpty 判断一个 reasoning item 剥掉 encrypted_content 后是否已无内容可回放。
@@ -3123,8 +3159,8 @@ func applyXAIAccountAuth(h http.Header, auth xaiAccountAuth) {
 	if auth.Email != "" {
 		h.Set("x-email", auth.Email)
 	}
-	h.Set("x-grok-client-version", "1.0.8")
-	h.Set("x-grok-client-mode", "cli")
+	h.Set("x-grok-client-version", grokClientVersion)
+	h.Set("x-grok-client-mode", grokClientMode)
 	if h.Get("Accept") == "" {
 		h.Set("Accept", "text/event-stream")
 	}

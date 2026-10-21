@@ -704,9 +704,71 @@ const overviewHTML = `<!doctype html>
     .provider-dot { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
     .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
 
-    /* Trend SVG */
+    /* Trend SVG & Tooltip */
     .trend-svg-box { width: 100%; height: 140px; position: relative; }
-    .trend-svg { width: 100%; height: 100%; overflow: visible; }
+    .trend-svg { width: 100%; height: 100%; overflow: visible; display: block; }
+    .trend-col-bg { transition: fill-opacity 0.15s ease; }
+    .trend-col:hover .trend-col-bg { fill-opacity: 0.08; }
+    .trend-tooltip {
+      position: absolute;
+      pointer-events: none;
+      background: rgba(15, 23, 42, 0.95);
+      color: #fff;
+      padding: 9px 13px;
+      border-radius: 8px;
+      font-size: 11px;
+      line-height: 1.45;
+      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.35), 0 8px 10px -6px rgba(0, 0, 0, 0.2);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      display: none;
+      z-index: 100;
+      white-space: nowrap;
+      transition: opacity 0.12s ease, left 0.08s ease, top 0.08s ease;
+    }
+    .trend-tooltip-title {
+      font-weight: 700;
+      font-size: 11.5px;
+      margin-bottom: 6px;
+      color: #f8fafc;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+      padding-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .trend-tooltip-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin: 3.5px 0;
+      font-size: 11px;
+    }
+    .trend-tooltip-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: #cbd5e1;
+    }
+    .trend-tooltip-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .trend-tooltip-val {
+      font-weight: 600;
+      color: #f1f5f9;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .trend-tooltip-total {
+      margin-top: 6px;
+      padding-top: 5px;
+      border-top: 1px dashed rgba(255, 255, 255, 0.18);
+    }
   </style>
 </head>
 <body>
@@ -1135,12 +1197,22 @@ const overviewHTML = `<!doctype html>
 
       <!-- 7-day Trend Chart -->
       <div class="chart-panel">
-        <h3 class="chart-title">近 7 日 Token 消耗走势</h3>
-        <div class="chart-sub">按日统计各平台 Token 吞吐变化曲线</div>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:6px;">
+          <div>
+            <h3 class="chart-title">近 7 日 Token 消耗走势</h3>
+            <div class="chart-sub" style="margin-bottom:0;">按日统计各平台 Token 吞吐变化曲线</div>
+          </div>
+          <div style="display:flex;gap:12px;font-size:11px;color:var(--muted);align-items:center;padding-top:2px;">
+            <span class="provider-dot"><span class="dot" style="background:#10a37f"></span>GPT</span>
+            <span class="provider-dot"><span class="dot" style="background:#5b7cf6"></span>Gemini</span>
+            <span class="provider-dot"><span class="dot" style="background:#0f172a"></span>XAI</span>
+          </div>
+        </div>
         <div class="trend-svg-box" id="trend-box">
           <svg class="trend-svg" id="trend-svg" viewBox="0 0 500 160">
             <!-- 由前端动态生成精美柱状趋势图 -->
           </svg>
+          <div class="trend-tooltip" id="trend-tooltip"></div>
         </div>
       </div>
     </div>
@@ -1158,9 +1230,25 @@ document.getElementById('sidebar-toggle')?.addEventListener('click', () => {
 
 // 趋势数据
 const trendData = {{.TokenTrend}} || [];
+
+function formatTokensWan(v) {
+  if (!v || v <= 0) return '0 万';
+  const wan = v / 10000;
+  if (wan >= 10000) {
+    const yi = (v / 100000000).toFixed(2);
+    return wan.toFixed(1) + ' 万 (' + yi + ' 亿)';
+  }
+  if (wan < 0.1) {
+    return wan.toFixed(2) + ' 万';
+  }
+  return wan.toFixed(1) + ' 万';
+}
+
 function renderTrendChart(data) {
+  const box = document.getElementById('trend-box');
   const svg = document.getElementById('trend-svg');
-  if (!svg) return;
+  const tooltip = document.getElementById('trend-tooltip');
+  if (!svg || !box) return;
   if (!data || !data.length) {
     svg.innerHTML = '<text x="250" y="80" text-anchor="middle" fill="#94a3b8" font-size="13">近 7 天暂无调用数据</text>';
     return;
@@ -1179,30 +1267,130 @@ function renderTrendChart(data) {
              '<text x="'+(padL-6)+'" y="'+(y+4)+'" text-anchor="end" fill="#94a3b8" font-size="10">'+label+'</text>';
   }
 
-  // 柱子宽度
   const n = data.length;
-  const colW = Math.min(36, (chartW / n) * 0.55);
+  const slotW = chartW / n;
+  const colW = Math.min(36, slotW * 0.55);
+  let defs = '<defs>';
   let bars = '';
+
   data.forEach((d, i) => {
-    const cx = padL + (chartW / n) * (i + 0.5);
+    const cx = padL + slotW * (i + 0.5);
     const total = d.total_tokens || 0;
     const barH = (total / maxV) * chartH;
     const y = padT + (chartH - barH);
     const x = cx - colW / 2;
+    const clipId = 'trend-clip-' + i;
 
-    const gptH = ((d.gpt_tokens || 0) / maxV) * chartH;
-    const gmnH = ((d.gemini_tokens || 0) / maxV) * chartH;
-    const xaiH = ((d.xai_tokens || 0) / maxV) * chartH;
+    defs += '<clipPath id="'+clipId+'"><rect x="'+x+'" y="'+y+'" width="'+colW+'" height="'+Math.max(2, barH)+'" rx="4"/></clipPath>';
 
-    // 柱形
-    bars += '<g class="bar-group" style="cursor:pointer">' +
-            '<title>日期: '+d.date+'\n总Token: '+(total.toLocaleString())+'\nGPT: '+((d.gpt_tokens||0).toLocaleString())+'\nGemini: '+((d.gemini_tokens||0).toLocaleString())+'\nXAI: '+((d.xai_tokens||0).toLocaleString())+'\n请求: '+(d.requests||0)+' 次</title>' +
-            '<rect x="'+x+'" y="'+y+'" width="'+colW+'" height="'+Math.max(2, barH)+'" rx="4" fill="#3b82f6" fill-opacity="0.85"/>' +
-            '<text x="'+cx+'" y="'+(H-10)+'" text-anchor="middle" fill="#64748b" font-size="10">'+(d.date.slice(5))+'</text>' +
-            '</g>';
+    // 背景感应块 (悬浮感应区更宽，用户体验更灵敏)
+    let colContent = '<rect class="trend-col-bg" x="'+(cx - slotW*0.48)+'" y="'+padT+'" width="'+(slotW*0.96)+'" height="'+chartH+'" rx="4" fill="#64748b" fill-opacity="0"/>';
+
+    if (total === 0) {
+      colContent += '<rect x="'+x+'" y="'+(padT + chartH - 2)+'" width="'+colW+'" height="2" rx="1" fill="#e2e8f0"/>';
+    } else {
+      const gptTokens = d.gpt_tokens || 0;
+      const gmnTokens = d.gemini_tokens || 0;
+      const xaiTokens = d.xai_tokens || 0;
+
+      const gptH = barH * (gptTokens / total);
+      const gmnH = barH * (gmnTokens / total);
+      const xaiH = barH * (xaiTokens / total);
+
+      // 从下到上堆叠：GPT (绿 #10a37f) -> Gemini (蓝 #5b7cf6) -> XAI (深黑 #0f172a)
+      const gptY = y + barH - gptH;
+      const gmnY = gptY - gmnH;
+      const xaiY = y;
+
+      colContent += '<g clip-path="url(#'+clipId+')">';
+      if (gptH > 0) {
+        colContent += '<rect x="'+x+'" y="'+gptY+'" width="'+colW+'" height="'+gptH+'" fill="#10a37f"/>';
+      }
+      if (gmnH > 0) {
+        colContent += '<rect x="'+x+'" y="'+gmnY+'" width="'+colW+'" height="'+gmnH+'" fill="#5b7cf6"/>';
+      }
+      if (xaiH > 0) {
+        colContent += '<rect x="'+x+'" y="'+xaiY+'" width="'+colW+'" height="'+xaiH+'" fill="#0f172a"/>';
+      }
+      colContent += '</g>';
+    }
+
+    // X 轴日期文本
+    colContent += '<text x="'+cx+'" y="'+(H-10)+'" text-anchor="middle" fill="#64748b" font-size="10">'+(d.date.slice(5))+'</text>';
+
+    bars += '<g class="trend-col" data-index="'+i+'" style="cursor:pointer">' + colContent + '</g>';
   });
 
-  svg.innerHTML = lines + bars;
+  defs += '</defs>';
+  svg.innerHTML = defs + lines + bars;
+
+  // 绑定悬浮 Tooltip 事件
+  if (!tooltip) return;
+  const colElements = svg.querySelectorAll('.trend-col');
+  colElements.forEach(col => {
+    col.addEventListener('mouseenter', () => {
+      const idx = parseInt(col.getAttribute('data-index'), 10);
+      const d = data[idx];
+      if (!d) return;
+
+      const cx = padL + slotW * (idx + 0.5);
+      const total = d.total_tokens || 0;
+      const barH = (total / maxV) * chartH;
+      const topY = total > 0 ? (padT + chartH - barH) : (padT + chartH);
+
+      tooltip.innerHTML =
+        '<div class="trend-tooltip-title">' +
+          '<span>' + d.date + '</span>' +
+          '<span style="font-size:10.5px;color:#94a3b8;font-weight:normal;">' + (d.requests || 0) + ' 次调用</span>' +
+        '</div>' +
+        '<div class="trend-tooltip-row">' +
+          '<span class="trend-tooltip-label"><span class="trend-tooltip-dot" style="background:#10a37f"></span>GPT (Codex)</span>' +
+          '<span class="trend-tooltip-val">' + formatTokensWan(d.gpt_tokens || 0) + '</span>' +
+        '</div>' +
+        '<div class="trend-tooltip-row">' +
+          '<span class="trend-tooltip-label"><span class="trend-tooltip-dot" style="background:#5b7cf6"></span>GEMINI</span>' +
+          '<span class="trend-tooltip-val">' + formatTokensWan(d.gemini_tokens || 0) + '</span>' +
+        '</div>' +
+        '<div class="trend-tooltip-row">' +
+          '<span class="trend-tooltip-label"><span class="trend-tooltip-dot" style="background:#94a3b8"></span>XAI (Grok)</span>' +
+          '<span class="trend-tooltip-val">' + formatTokensWan(d.xai_tokens || 0) + '</span>' +
+        '</div>' +
+        '<div class="trend-tooltip-row trend-tooltip-total">' +
+          '<span class="trend-tooltip-label" style="color:#f8fafc;font-weight:700;">总 Token 消耗</span>' +
+          '<span class="trend-tooltip-val" style="color:#38bdf8;font-size:12px;font-weight:700;">' + formatTokensWan(total) + '</span>' +
+        '</div>';
+
+      tooltip.style.display = 'block';
+
+      const boxRect = box.getBoundingClientRect();
+      const svgRect = svg.getBoundingClientRect();
+      const pixelX = (cx / W) * svgRect.width + (svgRect.left - boxRect.left);
+      const pixelY = (topY / H) * svgRect.height + (svgRect.top - boxRect.top);
+
+      const tipW = tooltip.offsetWidth;
+      const tipH = tooltip.offsetHeight;
+
+      let left = pixelX - tipW / 2;
+      if (left < 4) left = 4;
+      if (left + tipW > boxRect.width - 4) left = boxRect.width - tipW - 4;
+
+      let top = pixelY - tipH - 8;
+      if (top < 0) {
+        top = pixelY + 12;
+      }
+
+      tooltip.style.left = left + 'px';
+      tooltip.style.top = top + 'px';
+    });
+
+    col.addEventListener('mouseleave', () => {
+      tooltip.style.display = 'none';
+    });
+  });
+
+  box.addEventListener('mouseleave', () => {
+    tooltip.style.display = 'none';
+  });
 }
 
 renderTrendChart(trendData);
