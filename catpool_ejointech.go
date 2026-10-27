@@ -177,7 +177,7 @@ func catPoolTestInboxReload(device CatPoolDevice, refresh bool) ([]catPoolSMS, e
 	if len(match) != 2 {
 		return nil, errors.New("会话已失效或未在测试猫池短信页找到列表数据，请重新登录")
 	}
-	decoded := strings.ReplaceAll(string(match[1]), `\'`, `'`)
+	decoded := normalizeCatPoolJSON(string(match[1]))
 	var payload struct {
 		Data [][]any `json:"data"`
 	}
@@ -204,3 +204,91 @@ func catPoolTestInboxReload(device CatPoolDevice, refresh bool) ([]catPoolSMS, e
 	}
 	return out, nil
 }
+
+// normalizeCatPoolJSON 将 GoIP 猫池前端内嵌的 JS 单引号字符串还原为合法的 JSON 字符串。
+// 设备返回的 HTML 格式形如：loadListData(..., splitPortDataFormat('{"result":0,"data":[...]}', ''), ...)
+// 由于位于 JS 单引号字面量内，设备对字符进行了转义（例如 \' -> '，以及在短信含有双引号或换行时转义为 \\"、\\r、\\n 等）。
+// 另外，短信正文中可能包含字面量 Tab 制表符（0x09）或回车换行等控制字符，在 JSON 规范中字符串内部必须被转义（如 \t、\r、\n），
+// 否则 json.Unmarshal 会报 "invalid character '\t' in string literal" 等语法错误。
+func normalizeCatPoolJSON(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inString := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\\' && i+1 < len(s) {
+			next := s[i+1]
+			switch next {
+			case '\'':
+				// \' in JS single-quoted string was a literal single quote '
+				// In JSON, single quotes must not be escaped.
+				b.WriteByte('\'')
+				i++
+			case '"':
+				// \" in string -> keep as escaped quote in JSON, do not toggle inString
+				b.WriteString(`\"`)
+				i++
+			case '\\':
+				// Double backslash: \\ in JS string
+				if i+2 < len(s) {
+					third := s[i+2]
+					switch third {
+					case '\'': // \\' -> '
+						b.WriteByte('\'')
+						i += 2
+					case '"': // \\" -> \" for JSON (escaped quote)
+						b.WriteString(`\"`)
+						i += 2
+					case 'r': // \\r -> \r for JSON
+						b.WriteString(`\r`)
+						i += 2
+					case 'n': // \\n -> \n for JSON
+						b.WriteString(`\n`)
+						i += 2
+					case 't': // \\t -> \t for JSON
+						b.WriteString(`\t`)
+						i += 2
+					case '/': // \\/ -> \/ for JSON
+						b.WriteString(`\/`)
+						i += 2
+					case '\\': // \\\\ -> \\ for JSON
+						b.WriteString(`\\`)
+						i += 2
+					default:
+						// Other characters after \\: reduce \\ to \
+						b.WriteByte('\\')
+						i++
+					}
+				} else {
+					b.WriteByte('\\')
+					i++
+				}
+			default:
+				// Single backslash before another character
+				b.WriteByte(s[i])
+			}
+		} else if c == '"' {
+			inString = !inString
+			b.WriteByte('"')
+		} else if inString && c < 0x20 {
+			switch c {
+			case '\t':
+				b.WriteString(`\t`)
+			case '\r':
+				b.WriteString(`\r`)
+			case '\n':
+				b.WriteString(`\n`)
+			case '\b':
+				b.WriteString(`\b`)
+			case '\f':
+				b.WriteString(`\f`)
+			default:
+				fmt.Fprintf(&b, `\u%04x`, c)
+			}
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+

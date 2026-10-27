@@ -106,7 +106,7 @@ Web 页面左侧有侧边栏菜单（按路由优先级标注角标 1、2、3）
 - `GEMINI`：登录和管理 Gemini/Antigravity 账号（`/gemini`，`gemini_web.go`），见「GEMINI / Antigravity 接入」。
 - `OUTLOOK`：登录 Outlook 邮箱（顶部按钮手动登录 / 行内按钮自动登录）、管理账号、刷新其 Token、读邮件取验证码（`/outlook`，`outlook_web.go`），见「OUTLOOK 邮箱账号」。行内操作还有「注册 Grok」，见「XAI / Grok 接入」。
 - `HeroSMS`：接码（`/herosms`，`herosms.go` + `herosms_web.go`），见「HeroSMS 接码」。
-- `CatPool`：猫池设备管理与短信读取（`/catpool`，`catpool_web.go`）。
+- `CatPool`：猫池设备管理与短信读取（`/catpool`，`catpool_web.go`）。读取 Ejointech 猫池短信时，通过 `normalizeCatPoolJSON` 正确解码设备 HTML 脚本单引号字面量中的多层转义字符（`\'`、`\\"`、`\\r`、`\\n` 等）并转义短信正文内嵌的字面量制表符（`\t`）及控制字符，避免包含双引号、制表符或特殊语言（如阿拉伯语多字节文本）的短信导致 JSON 提前闭合或语法解析报错。短信预览卡片支持「清空当前短信」一键重置当前预览。手机号池支持全选/单选勾选、批量编辑状态、批量设置/清除失败原因与批量删除；行内失败原因单元格支持点击直达编辑。
 - `对话日志`：会话列表与对话详情页（`/conversations`，支持别名 `/logs`；根路径 `/` 默认 302 重定向至 `/dashboard` 仪表盘），使用贴切的对话气泡图标。
 
 各页共用同一套侧边栏，当前页高亮。侧边栏支持收起/展开，状态保存在浏览器 `localStorage.sidebarCollapsed`。侧边栏底部固定展示 **Codex CLI 源码版本卡片**：
@@ -118,7 +118,7 @@ Web 页面左侧有侧边栏菜单（按路由优先级标注角标 1、2、3）
 
 `GEMINI` 列表列顺序优化：**名称**、**邮箱**（点击进详情）、**额度**、**Token 过期**、**模型**、**操作**、**Google User ID**、**Auth Mode**、**创建时间**（后移至最后）。顶部标题新增「有效：X · 失效：Y」徽章（对齐 GPT 页面），判定规则为：Token 正常未过期即有效；Token 过期、登录/凭证刷新失败（`refresh_error`）、刷新额度失败（`status_error`）、拉模型失败（`models_error`）均判定为无效。
 
-`OPENAI` 列表列顺序优化：复选框、**名称**（提前至最前）、**邮箱**（点击进详情）、额度使用、Token 过期、模型配置、**启用**（提前到操作前）、**操作**、**标签**（移到套餐前面）、**套餐**、**ChatGPT Account ID**、**创建时间**（移至最后）。除账号摘要/额度/Token 过期外，还有「模型配置」列（模型/推理强度/速度下拉）与「拉取模型」按钮，见「GPT 账号模型配置」；右上角有「刷新全部额度」，见「一键刷新全部额度」。过滤栏支持**名称/邮箱、标签、状态、启用（全部/启用/禁用）、创建时间**快速筛选。邮箱列除复制按钮外，在其后方提供 ✉️ 邮件图标小按钮（`/outlook/mail?email=`），点击在新标签页直达该邮箱在 OUTLOOK 中的收件箱。
+`OPENAI` 列表列顺序优化：复选框、**名称**（提前至最前）、**邮箱**（点击进详情）、额度使用、Token 过期、模型配置、**启用**（提前到操作前）、**操作**、**标签**（移到套餐前面）、**套餐**、**ChatGPT Account ID**、**创建时间**（移至最后）。除账号摘要/额度/Token 过期外，还有「模型配置」列（模型/推理强度/速度下拉）与「拉取模型」按钮，见「GPT 账号模型配置」；右上角有「刷新全部额度」，见「一键刷新全部额度」。过滤栏支持**名称/邮箱、标签、状态、启用（全部/启用/禁用）、创建时间**快速筛选。邮箱列除复制按钮外，在其后方提供 ✉️ 邮件图标小按钮（`/outlook/mail?email=`），点击在新标签页直达该邮箱在 OUTLOOK 中的收件箱。顶部标题徽章「有效：X · 失效：Y」在存在被标记为封了（标签含「封」）的账号时，自动在失效后追加括号显示被封数量，如 `失效：38（封：38）`，并带悬浮说明。
 
 `OPENAI`、`XAI`、`OUTLOOK` 列表页均已支持**悬浮吸附横向滚动条**：表格存在横向溢出且尚未滚动到表格最底部时，横向滚动条自动固定吸附在浏览器窗口底部（与表格容器左边界及宽度 1:1 对齐），双向实时联动（拖拽吸附条带动表格水平滚动、在表格内部水平滑动同步更新吸附滑块），滚动到最底部时自动无缝让位给原生滚动条，随时方便拖拽浏览右侧列。
 
@@ -146,13 +146,14 @@ OPENAI 页每个账号可配置直连时用的模型/推理强度/速度，逻�
 - 三个下拉的可选项**由目录里每个模型各自携带**：模型（`display_name`/slug）、推理强度（`supported_reasoning_efforts`，`none|minimal|low|medium|high|xhigh|max|ultra`）、速度（`service_tiers`，外加一个固定的 `default`=标准）。换模型后推理强度/速度选项会变，前端换模型时清空另两项回落新模型默认值。
 - 下拉改动即存（`selected_model` / `selected_reasoning_effort` / `selected_service_tier`）。当前这三项**只存库**，「API Key 直连」目前只按 `selected_model` 匹配账号，推理强度/速度尚未回写进转发请求体。
 
-### 账号列表：过滤 / 分页 / 勾选 / 全局模型切换 / 批量删除
+### 账号列表：过滤 / 分页 / 勾选 / 全局模型与全局推理切换 / 批量删除
 
 OPENAI 页账号列表与 OUTLOOK 页对齐了同一套「过滤 + 分页 + 勾选」交互（纯前端，`openai_web.go` 内联 JS，后端接口未变）：
 
 - **过滤栏**：`名称/邮箱`（关键字，同时匹配 name 和 email）、`标签`（关键字）、`状态`（全部/有效/失效，判定复用 `isInvalid`）、`创建时间`（起止日期，按本地 yyyy-mm-dd 字符串比较）、`清空`。顶部「有效 X · 失效 Y」计数**始终基于全量数据**，不随过滤变化。
 - **分页 + 勾选**：表头首列「全选本页」复选框 + 每行复选框，底部分页条（首页/上下页/末页 + 10/20/50/100/200/300 每页）。勾选集合 `selectedIds` **仅当前页有效——翻页或改每页条数即 `clear()`**（与 OUTLOOK 一致，见该页说明）；`loadAccounts` 重载后会剔除已不存在的勾选 id。
-- **全局模型切换**：顶栏「全局模型」下拉，选项是所有账号 picker 里可见模型的并集。选中后把**所有已启用**账号的 `selected_model` 统一切成该模型（前端循环调 `POST /api/openai/accounts/{id}/settings`，清空推理/速度回落默认）。**目录里没有该模型的启用账号会跳过**（不硬塞一个账号没有、会导致永远选不中的模型），弹窗汇总切换/跳过数。
+- **全局模型切换**：顶栏「全局模型」下拉，选项是所有账号 picker 里可见模型的并集。选中后把所有账号的 `selected_model` 统一切成该模型（前端循环调 `POST /api/openai/accounts/{id}/settings`，清空推理/速度回落默认）。**目录里没有该模型的账号会跳过**（不硬塞一个账号没有、会导致永远选不中的模型），弹窗汇总切换/跳过数。
+- **全局推理切换**：顶栏「全局推理」下拉，选项是所有账号当前所选模型支持的推理等级并集（低/中/高/极高/最大/Ultra 等）。选中后把所有当前模型支持该等级的账号统一切成所选推理等级（保持当前模型与速度档位不变）。**当前模型不支持该推理的账号会跳过**，弹窗汇总切换/跳过数。
 - **批量删除**：顶栏红色「批量删除（N）」，对勾选账号循环调单删接口 `DELETE /api/openai/accounts/{id}`。**「是否连带删 OUTLOOK 同邮箱记录」只在开头询问一次**，本次批量全部按这一次回答带不带 `?outlook=1`；删完汇总清掉多少条 OUTLOOK 记录、哪些失败。`batchRunning` 期间禁用相关按钮防并发。
 - **批量标签**：顶栏「批量标签（N）」，对勾选账号批量设置标签。操作为**覆盖**模式（不再追加），弹窗提示「给勾选的 N 个账号设置标签（将覆盖已有标签）：」；若输入留空并确定，会弹出二次确认以允许清空所选账号标签。
 
@@ -787,7 +788,7 @@ log/YYYY-MM-DD-{model}.log
 - `POST /api/outlook/accounts/{id}/grok-signup`、`GET /api/grok-signup/{id}`、`POST /api/grok-signup/{id}/cancel`：OUTLOOK 页「注册 Grok」任务。
 - `GET /stats/tokens`：Token 消耗详情图表页（`?dim=route|account|api_key|xai_account|gemini_account&id=&name=`）。
 - `GET /api/stats/tokens`：Token 消耗时间序列与按模型拆分 JSON（`?dim=&id=&granularity=day|month|year`）。
-- `GET /catpool`、`GET /api/catpool/devices`、`POST /api/catpool/devices`、`PUT /api/catpool/devices/{id}`、`DELETE /api/catpool/devices/{id}`、`POST /api/catpool/devices/{id}/test`、`GET /api/catpool/devices/{id}/sms`、`POST /api/catpool/devices/{id}/login`、`GET /api/catpool/numbers`、`POST /api/catpool/numbers/import`、`PUT /api/catpool/numbers/{id}/status`、`DELETE /api/catpool/numbers/{id}`：CatPool 设备与卡槽管理、短信读取与手机号状态维护。
+- `GET /catpool`、`GET /api/catpool/devices`、`POST /api/catpool/devices`、`PUT /api/catpool/devices/{id}`、`DELETE /api/catpool/devices/{id}`、`POST /api/catpool/devices/{id}/test`、`GET /api/catpool/devices/{id}/sms`、`POST /api/catpool/devices/{id}/login`、`GET /api/catpool/numbers`、`POST /api/catpool/numbers/import`、`PUT /api/catpool/numbers/{id}/status|reason`、`POST /api/catpool/numbers/batch|batch-delete`、`DELETE /api/catpool/numbers/{id}`：CatPool 设备与卡槽管理、短信读取、手机号批量状态与失败原因维护。
 - `POST /api/outlook/accounts/{id}/gpt-login-catpool`：结合 CatPool 卡槽自动登录/注册 GPT 账号。
 - `GET /healthz`：健康检查。
 

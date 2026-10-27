@@ -503,7 +503,7 @@ const openAIHTML = `
     .cfg-select:hover{border-color:#b8c7dc}
     .token-ok{color:#137a4d}.token-warn{color:#b06d12;font-weight:600}.token-bad{color:var(--red);font-weight:600}
     .count-badge{margin-left:0;font-size:12.5px;font-weight:600;color:var(--muted);background:#eef1f6;border-radius:999px;padding:3px 9px;vertical-align:baseline;display:inline-flex;align-items:center}
-    .count-badge .cnt-ok{color:var(--green)}.count-badge .cnt-bad{color:var(--red)}.count-badge .cnt-sep{color:#c2c8d4;margin:0 6px}
+    .count-badge .cnt-ok{color:var(--green)}.count-badge .cnt-bad{color:var(--red)}.count-badge .cnt-sep{color:#c2c8d4;margin:0 6px}.count-badge .cnt-banned{color:#dc2626;font-size:12px;font-weight:600;margin-left:1px}
     .master-toggle{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--muted)}
     .switch.mixed{background:#fff6e8;border-color:#f0cf9a;color:#a56b12}
     /* 启用开关,与路由/链式代理页同款 */
@@ -564,7 +564,7 @@ const openAIHTML = `
     </nav>
   </aside>
   <main class="page">
-    <div class="top"><div class="top-left"><h1>OPENAI · GPT 账号<span class="count-badge" id="account-count"></span></h1><div class="total-quota-wrap" id="total-quota-wrap"></div></div><div class="top-actions"><button class="btn-primary" id="login-btn" type="button">+ 登录 GPT 账号</button><span class="master-toggle" title="每 5 分钟自动刷新一次全部账号额度；关掉后只在请求返回 429 时才补刷">定时刷额度<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><span class="master-toggle">全部启用<button class="switch" id="toggle-all" type="button" disabled>-</button></span><button id="refresh-all-btn" type="button" title="逐个刷新未封禁账号的额度(后台异步执行，已标记为封了的自动跳过)">刷新全部额度</button><button id="models-all-btn" type="button" title="逐个拉取所有未封禁账号的可用模型目录(后台异步执行，已标记为封了的自动跳过)">拉取全部模型</button><span class="global-model" title="把下面所有账号(不分启用与否)的模型统一切换成所选模型;账号目录里没有该模型的会自动跳过"><label for="global-model">全局模型</label><select id="global-model"><option value="">切换…</option></select></span><button id="batch-tag-btn" type="button" title="给下方勾选的 GPT 账号统一打标签" disabled>批量标签</button><button class="batch-delete-btn" id="batch-delete-btn" type="button" title="删除下方勾选的 GPT 账号" disabled>批量删除</button></div></div>
+    <div class="top"><div class="top-left"><h1>OPENAI · GPT 账号<span class="count-badge" id="account-count"></span></h1><div class="total-quota-wrap" id="total-quota-wrap"></div></div><div class="top-actions"><button class="btn-primary" id="login-btn" type="button">+ 登录 GPT 账号</button><span class="master-toggle" title="每 5 分钟自动刷新一次全部账号额度；关掉后只在请求返回 429 时才补刷">定时刷额度<button class="switch" id="auto-refresh-toggle" type="button" disabled>-</button></span><span class="master-toggle">全部启用<button class="switch" id="toggle-all" type="button" disabled>-</button></span><button id="refresh-all-btn" type="button" title="逐个刷新未封禁账号的额度(后台异步执行，已标记为封了的自动跳过)">刷新全部额度</button><button id="models-all-btn" type="button" title="逐个拉取所有未封禁账号的可用模型目录(后台异步执行，已标记为封了的自动跳过)">拉取全部模型</button><span class="global-model" title="把下面所有账号(不分启用与否)的模型统一切换成所选模型;账号目录里没有该模型的会自动跳过"><label for="global-model">全局模型</label><select id="global-model"><option value="">切换…</option></select></span><span class="global-model" title="把下面所有账号(不分启用与否)当前模型的推理强度统一切换成所选等级;当前模型不支持该推理等级的账号会自动跳过"><label for="global-reasoning">全局推理</label><select id="global-reasoning"><option value="">切换…</option></select></span><button id="batch-tag-btn" type="button" title="给下方勾选的 GPT 账号统一打标签" disabled>批量标签</button><button class="batch-delete-btn" id="batch-delete-btn" type="button" title="删除下方勾选的 GPT 账号" disabled>批量删除</button></div></div>
     <div class="notice">登录由 Codex Bridge 发起。鉴权信息直接保存到 MySQL，页面和列表 API 不返回 token。右上角「刷新全部额度」「拉取全部模型」等于对每个未封禁账号各点一次「额度」「模型」（已标记为「封」的账号自动跳过），后台异步执行、互不影响，页面可继续操作。</div>
     <section class="panel">
       <div class="login-box" id="login-box">
@@ -725,6 +725,10 @@ function updateBatchButtons(){
   if(del){del.textContent='批量删除'+(n?'（'+n+'）':'');del.disabled=batchRunning||!n}
   const tag=document.getElementById('batch-tag-btn');
   if(tag){tag.textContent='批量标签'+(n?'（'+n+'）':'');tag.disabled=batchRunning||!n}
+  const gm=document.getElementById('global-model');
+  if(gm){gm.disabled=batchRunning}
+  const gr=document.getElementById('global-reasoning');
+  if(gr){gr.disabled=batchRunning}
 }
 function rowHtml(item){
   const sel=selectedIds.has(String(item.id));
@@ -781,10 +785,13 @@ function renderPage(){
   updateSelectAll();
   // 有效/失效计数基于全量数据集,不随过滤变化
   const bad=allAccounts.filter(isInvalid).length,ok=allAccounts.length-bad;
-  document.getElementById('account-count').innerHTML=allAccounts.length?('有效：<span class="cnt-ok">'+ok+'</span><span class="cnt-sep">·</span>失效：<span class="cnt-bad">'+bad+'</span>'):'';
+  const banned=allAccounts.filter(a=>String(a.tags||'').includes('封')).length;
+  const bannedHtml=banned?('<span class="cnt-banned" title="已标记为封禁：'+banned+' 个">（封：'+banned+'）</span>'):'';
+  document.getElementById('account-count').innerHTML=allAccounts.length?('有效：<span class="cnt-ok">'+ok+'</span><span class="cnt-sep">·</span>失效：<span class="cnt-bad">'+bad+'</span>'+bannedHtml):'';
   renderTopTotalQuota();
   syncMasterToggle(allAccounts);
   populateGlobalModel();
+  populateGlobalReasoning();
   updateBatchButtons();
   updateStickyHScrollbar();
 }
@@ -917,6 +924,7 @@ function enabledCell(item){
 // 额度查询报 token 吊销/401(status_error)、或 access token 已过期。
 // 过期时间未知(零值)时不算失效,和 tokenText 的「未知」口径一致。
 function isInvalid(item){
+  if(String(item.tags||'').includes('封'))return true;
   if(item.refresh_error)return true;
   // 额度查询报 token 被吊销/401,说明这号在上游已经失效(哪怕本地 token 名义没过期)。
   // 其它查询失败(限流 429、网络错误、5xx)不算失效,避免误伤。
@@ -950,6 +958,21 @@ function currentModel(item){
     ||models[0];
 }
 const EFFORT_LABEL={none:'无',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最大',ultra:'Ultra'};
+// 全局推理下拉:并集所有账号当前模型支持的推理等级(value=effort,label=显示名)
+function populateGlobalReasoning(){
+  const sel=document.getElementById('global-reasoning');if(!sel)return;
+  const seen=new Set();
+  allAccounts.forEach(a=>{
+    const m=currentModel(a);
+    if(m&&m.supported_reasoning_efforts){
+      m.supported_reasoning_efforts.forEach(e=>{if(e&&e.effort)seen.add(e.effort)});
+    }
+  });
+  const order=['none','minimal','low','medium','high','xhigh','max','ultra'];
+  const available=order.filter(k=>seen.has(k)).concat(Array.from(seen).filter(k=>!order.includes(k)));
+  sel.innerHTML='<option value="">切换…</option>'+available.map(v=>'<option value="'+esc(v)+'">'+esc(EFFORT_LABEL[v]||v)+'</option>').join('');
+  sel.value='';
+}
 // 速度档位:目录里的 service_tiers 之外,总有一个 "default"(标准)。
 // 该账号/模型没有额外档位时就只有标准一项。
 function tierOptions(model){
@@ -1324,6 +1347,41 @@ document.getElementById('global-model').addEventListener('change',async event=>{
   await loadAccounts().catch(()=>{});
   if(fails.length)alert('部分切换失败（'+fails.length+'）：\n'+fails.join('\n'));
   else alert('已把 '+targets.length+' 个账号的模型切换为「'+label+'」'+(skipped?'，跳过 '+skipped+' 个无此模型的账号。':'。'));
+});
+// ===== 全局推理切换:把所有当前模型支持该推理等级的账号统一切成所选推理等级 =====
+document.getElementById('global-reasoning').addEventListener('change',async event=>{
+  const sel=event.target;const effort=sel.value;sel.value='';if(!effort||batchRunning)return;
+  const label=EFFORT_LABEL[effort]||effort;
+  const targets=allAccounts.filter(a=>{
+    const m=currentModel(a);
+    return m&&m.supported_reasoning_efforts&&m.supported_reasoning_efforts.some(e=>e.effort===effort);
+  });
+  const skipped=allAccounts.length-targets.length;
+  if(!targets.length){alert('没有当前模型支持「'+label+'」推理强度的账号。');return}
+  if(!confirm('把 '+targets.length+' 个账号当前模型的推理强度统一切换成「'+label+'」吗？'+(skipped?'\n（另有 '+skipped+' 个账号当前模型不支持该推理，将跳过）':'')))return;
+  batchRunning=true;updateBatchButtons();
+  const fails=[];
+  for(const a of targets){
+    const m=currentModel(a);
+    const model=a.selected_model||(m?m.model:'');
+    const tier=a.selected_service_tier||(m&&m.default_service_tier)||'default';
+    try{
+      const rsp=await fetch('/api/openai/accounts/'+encodeURIComponent(a.id)+'/settings',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({
+          selected_model:model,
+          selected_reasoning_effort:effort,
+          selected_service_tier:tier
+        })
+      });
+      if(!rsp.ok)fails.push((a.email||a.name||a.id)+'：'+await rsp.text());
+    }catch(err){fails.push((a.email||a.name||a.id)+'：'+err.message)}
+  }
+  batchRunning=false;
+  await loadAccounts().catch(()=>{});
+  if(fails.length)alert('部分切换失败（'+fails.length+'）：\n'+fails.join('\n'));
+  else alert('已把 '+targets.length+' 个账号的推理强度切换为「'+label+'」'+(skipped?'，跳过 '+skipped+' 个无此推理的账号。':'。'));
 });
 const quotaWrap=document.getElementById('total-quota-wrap');
 if(quotaWrap){

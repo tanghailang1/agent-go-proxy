@@ -4680,6 +4680,47 @@ func (s *Store) UpdateCatPoolNumberStatus(ctx context.Context, id int64, status 
 	return err
 }
 
+func (s *Store) UpdateCatPoolNumberReason(ctx context.Context, id int64, reason string) error {
+	now := time.Now()
+	reason = strings.TrimSpace(reason)
+	_, err := s.db.ExecContext(ctx, `UPDATE catpool_numbers SET unavailable_reason=?, updated_at=? WHERE id=?`, reason, now, id)
+	return err
+}
+
+func (s *Store) BatchUpdateCatPoolNumbers(ctx context.Context, ids []int64, status *string, reason *string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	now := time.Now()
+	for _, id := range ids {
+		if status != nil && strings.TrimSpace(*status) != "" {
+			if err := s.UpdateCatPoolNumberStatus(ctx, id, *status); err != nil {
+				return err
+			}
+		}
+		if reason != nil {
+			trimmed := strings.TrimSpace(*reason)
+			if _, err := s.db.ExecContext(ctx, `UPDATE catpool_numbers SET unavailable_reason=?, updated_at=? WHERE id=?`, trimmed, now, id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) BatchDeleteCatPoolNumbers(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	for _, id := range ids {
+		if err := s.DeleteCatPoolNumber(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+
 func (s *Store) UpsertCatPoolNumbers(ctx context.Context, deviceID int64, numbers []CatPoolNumber) (int, []string, error) {
 	if deviceID <= 0 {
 		return 0, nil, errors.New("请选择设备")

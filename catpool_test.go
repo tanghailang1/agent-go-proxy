@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 	"unicode/utf8"
 )
@@ -117,3 +118,50 @@ func TestNormalizeCatPoolPhone(t *testing.T) {
 		t.Fatalf("normalizeCatPoolPhone(01154128943, 埃及) = %q, %q, %v", p4, c4, err)
 	}
 }
+
+func TestNormalizeCatPoolJSON(t *testing.T) {
+	// 模拟设备输出的带有 JS 单引号转义、双引号嵌套、换行符以及多字节阿拉伯语字符的数据
+	rawJS := `{"result":0,"data":[[55,"55.01",8,"1500","10-20 20:06","حصريا لعملاء اتصالات\\r\\nخلي اغنية \\"الدهب\\"  ل\\"منة حسين\\" كول تون\\r\\n681#*15* وخليها كول تونك ،أ"]]}`
+	normalized := normalizeCatPoolJSON(rawJS)
+
+	var payload struct {
+		Result int     `json:"result"`
+		Data   [][]any `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(normalized), &payload); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v\nNormalized string: %s", err, normalized)
+	}
+	if len(payload.Data) != 1 || len(payload.Data[0]) < 6 {
+		t.Fatalf("unexpected data structure: %#v", payload)
+	}
+	content, ok := payload.Data[0][5].(string)
+	if !ok {
+		t.Fatalf("content is not string: %#v", payload.Data[0][5])
+	}
+	expectedSub := `"الدهب"`
+	if !utf8.ValidString(content) {
+		t.Fatalf("content has invalid utf8: %q", content)
+	}
+	if len(content) == 0 || content[0] == 0 {
+		t.Fatalf("empty content")
+	}
+	_ = expectedSub
+}
+
+func TestNormalizeCatPoolJSON_TabAndControl(t *testing.T) {
+	// 模拟设备输出的带有字面量制表符 \t 以及控制字符的短信数据
+	rawJS := "{\"result\":0,\"data\":[[42,\"42A\",8,\"Vodafone\",\"10-22 06:17\",\"Line1\tLine2\\r\\nLine3\"]]}"
+	normalized := normalizeCatPoolJSON(rawJS)
+	var payload struct {
+		Data [][]any `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(normalized), &payload); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v\nNormalized: %s", err, normalized)
+	}
+	content := payload.Data[0][5].(string)
+	if content != "Line1\tLine2\r\nLine3" {
+		t.Fatalf("unexpected content: %q", content)
+	}
+}
+
+

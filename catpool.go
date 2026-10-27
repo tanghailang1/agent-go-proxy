@@ -155,6 +155,20 @@ type catPoolNumberStatusInput struct {
 	Status string `json:"status"`
 }
 
+type catPoolNumberReasonInput struct {
+	Reason string `json:"reason"`
+}
+
+type catPoolNumbersBatchInput struct {
+	IDs    []int64 `json:"ids"`
+	Status *string `json:"status,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+}
+
+type catPoolNumbersBatchDeleteInput struct {
+	IDs []int64 `json:"ids"`
+}
+
 var catPoolCountries = map[string]struct {
 	Name string
 	Code string
@@ -452,6 +466,58 @@ func (p *proxyServer) handleAPICatPoolNumberStatus(w http.ResponseWriter, r *htt
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true}, nil)
+}
+
+func (p *proxyServer) handleAPICatPoolNumberReason(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "号码 ID 无效", http.StatusBadRequest)
+		return
+	}
+	var input catPoolNumberReasonInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		http.Error(w, "请求 JSON 无效", http.StatusBadRequest)
+		return
+	}
+	if err := p.store.UpdateCatPoolNumberReason(r.Context(), id, input.Reason); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true}, nil)
+}
+
+func (p *proxyServer) handleAPICatPoolNumbersBatch(w http.ResponseWriter, r *http.Request) {
+	var input catPoolNumbersBatchInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		http.Error(w, "请求 JSON 无效", http.StatusBadRequest)
+		return
+	}
+	if len(input.IDs) == 0 {
+		http.Error(w, "请选择至少一个号码", http.StatusBadRequest)
+		return
+	}
+	if err := p.store.BatchUpdateCatPoolNumbers(r.Context(), input.IDs, input.Status, input.Reason); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "count": len(input.IDs)}, nil)
+}
+
+func (p *proxyServer) handleAPICatPoolNumbersBatchDelete(w http.ResponseWriter, r *http.Request) {
+	var input catPoolNumbersBatchDeleteInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		http.Error(w, "请求 JSON 无效", http.StatusBadRequest)
+		return
+	}
+	if len(input.IDs) == 0 {
+		http.Error(w, "请选择至少一个号码", http.StatusBadRequest)
+		return
+	}
+	if err := p.store.BatchDeleteCatPoolNumbers(r.Context(), input.IDs); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "count": len(input.IDs)}, nil)
 }
 
 func (p *proxyServer) handleAPICatPoolNumberDelete(w http.ResponseWriter, r *http.Request) {
